@@ -225,7 +225,8 @@ pub fn reveal_in_folder(
 /// The title sent to pandoc follows what pandoc itself reads in `contents` (`title_probe`, task
 /// 6.13); `title` is the frontend's own guess at that (DECISIONS #review-4-r0 U1), used when the
 /// probe gives no answer — an explicitly empty string is rejected the same way, before any path
-/// resolution. Front matter pandoc cannot read is `ExportError::FrontMatter`, and nothing is written. `out_path` is then rejected if it would overwrite `path`
+/// resolution. Front matter pandoc cannot read is `ExportError::FrontMatter`, and nothing is written;
+/// a folder the output cannot be saved in is `ExportError::OutputFolder` (task 6.14). `out_path` is then rejected if it would overwrite `path`
 /// or its sidecar (DECISIONS #review-4-r0 C5).
 #[tauri::command]
 pub async fn export<R: tauri::Runtime>(
@@ -265,6 +266,7 @@ pub async fn export<R: tauri::Runtime>(
         contents: &contents,
         title: title.as_deref(),
         path_env: &path_env,
+        temp: &std::env::temp_dir(),
     };
     export::probe_and_export(&app, request, probe, title_probe::PROBE_BOUND).await
 }

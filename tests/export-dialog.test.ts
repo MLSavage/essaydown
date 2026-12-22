@@ -65,3 +65,21 @@ describe("the export dialog when pandoc cannot read the front matter", () => {
     expect(exportProblem(new Error(`FrontMatter:${PANDOC}`)).detail).toBe(PANDOC);
   });
 });
+
+/** Task 6.14: what the dialog says when the output cannot be saved where it was asked for. */
+describe("the export dialog when the output folder cannot be written", () => {
+  it.each([
+    ["notes/drafts", 'the folder "notes/drafts"'],
+    [".", "the folder you opened"],
+  ])("names the folder %s and says what to do, with no raw error", async (folder, named) => {
+    const { panel, closed, revealed } = await dialogAfter(`OutputFolder:${folder}`);
+    const message = textOf(panel.all("export-error")[0]!);
+    for (const words of ["Nothing was exported", "not allowed to save", named, "Output path", "export again"]) {
+      expect(message).toContain(words);
+    }
+    expect(message).not.toContain("OutputFolder:");
+    expect(panel.all("export-error-detail")).toHaveLength(0);
+    expect(closed()).toBe(0);
+    expect(revealed()).toBe(0);
+  });
+});

@@ -57,6 +57,10 @@ export type ExportResult =
 /** `export.rs`'s `ExportError::FrontMatter`, as it is serialised: the prefix, then pandoc's words. */
 const FRONT_MATTER_PREFIX = "FrontMatter:";
 
+/** `ExportError::OutputFolder`, as it is serialised: the prefix, then the folder, relative to the
+ * open one (`.` for that one itself). */
+const OUTPUT_FOLDER_PREFIX = "OutputFolder:";
+
 /** What the dialog says when an export failed: the message, and a detail to show below it. */
 export interface ExportProblem {
   readonly message: string;
@@ -65,6 +69,16 @@ export interface ExportProblem {
 
 export function exportProblem(error: unknown): ExportProblem {
   const text = error instanceof Error ? error.message : String(error);
+  if (text.startsWith(OUTPUT_FOLDER_PREFIX)) {
+    const folder = text.slice(OUTPUT_FOLDER_PREFIX.length);
+    const where = folder === "." ? "the folder you opened" : `the folder "${folder}"`;
+    return {
+      message:
+        `Nothing was exported. Essay Down is not allowed to save the file in ${where}. Under Output path, choose ` +
+        "another folder, or change the permissions of this folder and of the file in it, then export again.",
+      detail: null,
+    };
+  }
   if (!text.startsWith(FRONT_MATTER_PREFIX)) return { message: text, detail: null };
   return {
     message:
