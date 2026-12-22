@@ -276,6 +276,42 @@ describe("caretBlock: the document the cursor is resolved in", () => {
   });
 });
 
+/** The corpus leg's document: an empty paragraph typed before every top-level block, then the
+ * first character of every block deleted, each as one transaction over the whole document. */
+function openWithFirstCharactersDeleted(name: string): Opened {
+  const context = open(fixture(name));
+  const blocks = blocksIn(context.view.state.doc);
+  context.edit((tr) => blocks.reduceRight((next, { pos }) => next.insert(pos, empties(1)), tr));
+  context.edit((tr) => {
+    const cuts: { from: number; to: number }[] = [];
+    for (const { node, pos } of blocksIn(tr.doc)) {
+      let cut = false;
+      tr.doc.nodesBetween(pos, pos + node.nodeSize, (child, at) => {
+        if (!cut && child.isText) {
+          cuts.push({ from: at, to: at + [...(child.text as string)][0].length });
+          cut = true;
+        }
+        return !cut;
+      });
+    }
+    return cuts.reduceRight((next, { from, to }) => next.delete(from, to), tr);
+  });
+  return context;
+}
+
+/** The typing leg is split into this many tests so that each stays well inside the time limit. */
+const SHARES = [0, 1, 2, 3] as const;
+
+/** Every position of every paragraph in one share: paragraph i belongs to share i mod the count. */
+function typingPositions(doc: PMNode, share: number): { node: PMNode; pos: number; inner: number }[] {
+  return blocksIn(doc)
+    .filter(({ node }) => node.type === schema.nodes.paragraph)
+    .filter((_, index) => index % SHARES.length === share)
+    .flatMap(({ node, pos }) =>
+      Array.from({ length: node.content.size + 1 }, (_, inner) => ({ node, pos, inner })),
+    );
+}
+
 describe("caretBlock over the corpus, seeded from the writing surface", () => {
   it.each(NAMES)("an empty paragraph typed before every top-level block: %s", (name) => {
     const context = open(fixture(name));
@@ -286,31 +322,16 @@ describe("caretBlock over the corpus, seeded from the writing surface", () => {
   });
 
   it.each(NAMES)("then the first character of every block deleted: %s", (name) => {
-    const context = open(fixture(name));
-    const blocks = blocksIn(context.view.state.doc);
-    context.edit((tr) => blocks.reduceRight((next, { pos }) => next.insert(pos, empties(1)), tr));
-    context.edit((tr) => {
-      const cuts: { from: number; to: number }[] = [];
-      for (const { node, pos } of blocksIn(tr.doc)) {
-        let cut = false;
-        tr.doc.nodesBetween(pos, pos + node.nodeSize, (child, at) => {
-          if (!cut && child.isText) {
-            cuts.push({ from: at, to: at + [...(child.text as string)][0].length });
-            cut = true;
-          }
-          return !cut;
-        });
-      }
-      return cuts.reduceRight((next, { from, to }) => next.delete(from, to), tr);
-    });
-    expectEveryBlockResolved(context, name);
+    expectEveryBlockResolved(openWithFirstCharactersDeleted(name), name);
+  });
 
-    // The offset names the character it names in the root: a character typed at the caret is found
-    // there in the paragraph's plain text (or, past the last kept character, at its end).
-    const root = context.root();
-    for (const { node, pos } of blocksIn(context.view.state.doc)) {
-      if (node.type !== schema.nodes.paragraph) continue;
-      for (let inner = 0; inner <= node.content.size; inner += 1) {
+  // The offset names the character it names in the root: a character typed at the caret is found
+  // there in the paragraph's plain text (or, past the last kept character, at its end).
+  for (const share of SHARES) {
+    it.each(NAMES)(`and typed at every position of paragraph share ${share + 1} of ${SHARES.length}: %s`, (name) => {
+      const context = openWithFirstCharactersDeleted(name);
+      const root = context.root();
+      for (const { node, pos, inner } of typingPositions(context.view.state.doc, share)) {
         context.caret(pos + 1 + inner);
         const resolved = context.resolved();
         if (resolved === null) continue;
@@ -320,6 +341,21 @@ describe("caretBlock over the corpus, seeded from the writing surface", () => {
         const index = paragraphText(typed as typeof paragraph).indexOf("\uE000");
         expect(resolved.offset, `${name}: ${pos + 1 + inner}`).toBe(Math.min(index, paragraphText(paragraph).length));
       }
-    }
+    });
+  }
+
+  it.each(NAMES)("the shares hold every paragraph and position of the document, each once: %s", (name) => {
+    const doc = openWithFirstCharactersDeleted(name).view.state.doc;
+    const paragraphs: number[] = [];
+    const positions: number[] = [];
+    doc.forEach((node, pos) => {
+      if (node.type !== schema.nodes.paragraph || node.content.size === 0) return;
+      paragraphs.push(pos);
+      for (let inner = 0; inner <= node.content.size; inner += 1) positions.push(pos + 1 + inner);
+    });
+    const shared = SHARES.flatMap((share) => typingPositions(doc, share));
+    const ascending = (a: number, b: number): number => a - b;
+    expect([...new Set(shared.map(({ pos }) => pos))].sort(ascending)).toEqual(paragraphs);
+    expect(shared.map(({ pos, inner }) => pos + 1 + inner).sort(ascending)).toEqual(positions);
   });
 });
