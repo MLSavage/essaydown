@@ -15,10 +15,10 @@ You are the principal (docs/PRINCIPAL.md). Rotate this session now; the next ses
 7. Print exactly two lines and nothing after them: `/exit`, then the relaunch line for where the commit went —
    ```
    /exit
-   pbcopy < docs/handoffs/next-prompt.md && claude --model claude-opus-5-5 --remote-control essaydown-principal
+   pbcopy < docs/handoffs/next-prompt.md && claude --model claude-opus-5-6 --remote-control essaydown-principal
    ```
    or, when the handoff went on `handoff/NNN`:
    ```
    /exit
-   git show handoff/NNN:docs/handoffs/next-prompt.md | pbcopy && claude --model claude-opus-5-5 --remote-control essaydown-principal
+   git show handoff/NNN:docs/handoffs/next-prompt.md | pbcopy && claude --model claude-opus-5-6 --remote-control essaydown-principal
    ```
