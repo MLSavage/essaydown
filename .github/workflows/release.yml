@@ -1,0 +1,70 @@
+# release.yml (task 6.1) — on the final tag v*: build the four installers as the release candidate
+# does, check the .dmg's architectures, and publish them with SHA256SUMS.txt as the GitHub Release
+# named after the tag (docs/PUBLISH.md). `workflow_dispatch` on the tag is PUBLISH.md's fresh run
+# after a transient failure.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-installers.yml
+
+  verify-dmg:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-macos
+          path: dist
+
+      - name: lipo -info (arm64 and x86_64)
+        run: bash scripts/verify-dmg-arches.sh dist/*.dmg
+
+  publish:
+    needs: [build, verify-dmg]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned tool versions (docker/versions.env)
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] || [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::this ref is ${GITHUB_REF_NAME}; version ${version} is released from the tag v${version}"
+            exit 1
+          fi
+          test "$(ls dist | wc -l)" -eq 4
+          node scripts/installers.ts sums dist
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag \
+            --title "Essay Down ${version}" \
+            --notes "Installation: https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/INSTALL.md"

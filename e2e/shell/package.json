@@ -1,7 +1,7 @@
 {
   "name": "@essaydown/e2e-shell",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-rc1",
   "type": "module",
   "description": "WebdriverIO + tauri-driver e2e for the Tauri shell (Phases 2-6), run under xvfb in the container.",
   "scripts": {

@@ -1,0 +1,174 @@
+# release-candidate.yml (task 6.1) — on a ci/** ref: build the four installers, install and launch
+# each one on its own system, and upload them as `installers` beside `SHA256SUMS.txt`. Publishes
+# nothing and creates no tag. A launch is proven by the marker file the started app writes once its
+# page has loaded (apps/desktop/src-tauri/src/launch_marker.rs, scripts/launch-smoke.sh).
+name: Release candidate
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-installers.yml
+
+  launch-macos:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-macos
+          path: dist
+
+      # Fails unless the app, pandoc and typst in the finished .dmg each hold both architectures.
+      - name: lipo -info (arm64 and x86_64)
+        run: bash scripts/verify-dmg-arches.sh dist/*.dmg
+
+      - name: Install from the .dmg, run its sidecars, launch with `open`
+        run: |
+          set -e
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          mount="$(mktemp -d)"
+          hdiutil attach dist/*.dmg -nobrowse -readonly -mountpoint "$mount"
+          cp -R "$mount/Essay Down.app" /Applications/
+          hdiutil detach "$mount"
+          app="/Applications/Essay Down.app"
+          "$app/Contents/MacOS/pandoc" --version | head -1
+          "$app/Contents/MacOS/typst" --version
+          status=0
+          bash scripts/launch-smoke.sh "$RUNNER_TEMP/marker-dmg" "$version" open -n "$app" --args || status=$?
+          pkill -f "$app/Contents/MacOS" || true
+          exit "$status"
+
+  launch-linux:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-linux
+          path: dist
+
+      - name: Install a display server and FUSE 2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libfuse2
+
+      # Before the .deb, whose dependencies would put a system WebKitGTK where the AppImage could
+      # borrow it.
+      - name: Launch the AppImage
+        run: |
+          set -e
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          appimage="$(realpath dist/*.AppImage)"
+          chmod +x "$appimage"
+          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract > /dev/null)
+          "$RUNNER_TEMP/squashfs-root/usr/bin/pandoc" --version | head -1
+          "$RUNNER_TEMP/squashfs-root/usr/bin/typst" --version
+          xvfb-run -a bash scripts/launch-smoke.sh "$RUNNER_TEMP/marker-appimage" "$version" "$appimage"
+
+      # The .deb ships /usr/bin/pandoc, so dpkg refuses it beside a `pandoc` package (docs/INSTALL.md
+      # says so; docs/V1.1-BACKLOG.md). The runner image may carry one; it is removed here.
+      - name: Install the .deb and launch it
+        run: |
+          set -e
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          if dpkg -s pandoc > /dev/null 2>&1; then
+            echo "::warning::removing this runner's pandoc package, which the .deb conflicts with"
+            sudo apt-get remove -y pandoc
+          fi
+          sudo apt-get install -y "$(realpath dist/*.deb)"
+          /usr/bin/pandoc --version | head -1
+          /usr/bin/typst --version
+          xvfb-run -a bash scripts/launch-smoke.sh "$RUNNER_TEMP/marker-deb" "$version" /usr/bin/desktop
+
+  launch-windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-windows
+          path: dist
+
+      - name: Install the .msi with msiexec /qn and launch it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $msi = (Get-Item dist/*.msi).FullName
+          $log = Join-Path $env:RUNNER_TEMP 'msi.log'
+          $install = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            Get-Content $log -Tail 80
+            throw "msiexec exited $($install.ExitCode)"
+          }
+          $dir = Join-Path $env:ProgramFiles 'Essay Down'
+          Get-ChildItem $dir
+          foreach ($tool in 'pandoc.exe', 'typst.exe') {
+            & (Join-Path $dir $tool) --version
+            if ($LASTEXITCODE -ne 0) { throw "$tool exited $LASTEXITCODE" }
+          }
+          $marker = Join-Path $env:RUNNER_TEMP 'marker-msi'
+          $app = Start-Process (Join-Path $dir 'desktop.exe') -ArgumentList '--launch-marker', "`"$marker`"" -PassThru
+          foreach ($second in 1..90) {
+            if ((Test-Path $marker) -and (Get-Item $marker).Length -gt 0) { break }
+            Start-Sleep -Seconds 1
+          }
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          $found = if (Test-Path $marker) { Get-Content $marker -Raw } else { '' }
+          if ($found -ne $version) { throw "expected a launch marker holding $version, found '$found'" }
+          "launched and wrote its marker ($found)"
+
+  # Runs whatever the launch jobs found, so a failed launch still leaves the installers to read;
+  # the run's conclusion is still a failure.
+  collect:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned tool versions (docker/versions.env)
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+
+      - name: Write SHA256SUMS.txt for the four installers
+        run: |
+          set -e
+          test "$(ls installers | wc -l)" -eq 4
+          node scripts/installers.ts sums installers "$PWD/SHA256SUMS.txt"
+          (cd installers && sha256sum -c ../SHA256SUMS.txt)
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: installers
+          if-no-files-found: error
+
+      - name: Upload SHA256SUMS.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS.txt
+          path: SHA256SUMS.txt
+          if-no-files-found: error

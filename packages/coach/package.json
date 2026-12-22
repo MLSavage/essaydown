@@ -1,7 +1,7 @@
 {
   "name": "@essaydown/coach",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-rc1",
   "type": "module",
   "description": "OpenAI-compatible client, prompt templates, question filter.",
   "main": "src/index.ts",

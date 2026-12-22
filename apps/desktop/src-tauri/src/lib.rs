@@ -2,6 +2,7 @@ mod coach_key;
 mod commands;
 mod export;
 mod export_process;
+mod launch_marker;
 mod menu;
 mod settings;
 mod shell_scope;
@@ -11,6 +12,7 @@ mod workspace;
 
 use coach_key::CoachKeyState;
 use commands::{WatchState, WorkspaceState};
+use tauri::Manager;
 
 /// Plugin registration and the IPC surface, shared by `run()` (a real runtime) and the `commands`
 /// integration test (`tauri::test`'s `MockRuntime`), so the test exercises the exact wiring `run()`
@@ -105,6 +107,20 @@ pub fn run() {
                 menu::request_quit(app);
             }
         });
+
+    // The release workflow's proof that an installed build starts (`launch_marker.rs`). Written when
+    // the page has loaded, so a build whose window never comes up writes nothing.
+    let builder = match launch_marker::path_from_args(std::env::args_os()) {
+        Some(path) => builder.on_page_load(move |webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let version = webview.package_info().version.to_string();
+                if let Err(error) = launch_marker::write(&path, &version) {
+                    eprintln!("essaydown: launch marker not written: {error}");
+                }
+            }
+        }),
+        None => builder,
+    };
 
     builder
         .run(context())

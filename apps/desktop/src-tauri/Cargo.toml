@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-version = "0.1.0"
+version = "0.1.0-rc1"
 description = "Essay Down"
 authors = ["Savage Systems"]
 edition = "2021"

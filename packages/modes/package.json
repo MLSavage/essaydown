@@ -1,7 +1,7 @@
 {
   "name": "@essaydown/modes",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-rc1",
   "type": "module",
   "description": "Outline / Produce / Rewrite / Reorder React components.",
   "main": "src/index.ts",
