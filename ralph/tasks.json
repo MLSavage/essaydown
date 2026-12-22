@@ -7224,12 +7224,144 @@
   "phase": "5"
  },
  {
+  "id": "6.7",
+  "model": "sonnet",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Split `packages/core/test/sentences-zero-width.test.ts`'s per-fixture identity sweep (the `it.each(names)` after the totals test; backlog `[review-4-r3, sentences-zero-width :268, trigger fired]`), which timed out twice on Windows at the default 5000 ms. Give it the shape rewrite.test.ts has since 3.29: `describe.each(names)` over one test per top-level paragraph, with `checkFixture`'s per-paragraph body lifted into a helper both the new tests and the totals test call. MICHAEL'S RULE: no test's time limit is raised, added or removed anywhere (the backlog line's \"under the family's 30_000\" is overruled); the totals test keeps the budget it has. A fixture with no top-level paragraph still gets one test, asserting that it has none, because Vitest fails an empty suite. Test file only, plus a closing backlog line. Each attempt appends its own `- [6.7] ` journal line (lesson [1.29]).",
+  "acceptance": "The per-fixture whole-sweep test is gone; every (fixture, paragraph) pair of fixtures/markdown/index.json has one test asserting the identity reorder and every sentence's self-replacement byte-identical, and a test asserts that the pairs' count equals the totals test's paragraph count (derived, never a literal). `git diff` shows no added, removed or changed timeout argument, `testTimeout` or `.skip`. The journal gives the slowest new test's ms beside the old test's ms from one container run. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "4.close"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.8",
+  "model": "sonnet",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Split `packages/editor/test/url-typing.test.ts`'s \"every cell typed\" test (`it.each(withTables)`; backlog `[review-4-r3, url-typing :346 …]`), which timed out on Windows at three accepted gates at the default 5000 ms. Measure first: time each part of the body for essay-fixture (building the typed document, row widths, literal count, parse∘format fixed point, the editor's own trip, the third save, `formatWithMap`). Then split it into separate tests per fixture along those assertions, each building what it needs, so that no one test does the whole body's work. All cells are still typed in one transaction and every assertion is still made on the whole document. MICHAEL'S RULE: no test's time limit is raised, added or removed anywhere. If no split brings the slowest part under half of the old body's time, stop without DONE and journal the measurements. Test file only, plus a closing backlog line. Each attempt appends its own `- [6.8] ` journal line (lesson [1.29]).",
+  "acceptance": "Every assertion of the old body exists in exactly one new test for every fixture that index.json lists with a table, and the `exercised` guard counts each split test's fixtures. In one container run the slowest essay-fixture test takes at most half the ms the old body took in the same container (both quoted in the journal). `git diff` shows no added, removed or changed timeout argument, `testTimeout` or `.skip`. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.7"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.9",
+  "model": "opus",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Fix: Rewrite and Reorder pick the wrong block after blank lines (backlog `[review-3-r0, dispositions]` C4 = Sol 4). `store.cursor` is a position in the live ProseMirror document, but RewritePanel.tsx and ReorderPanel.tsx resolve it in `mdastToPM(document.root).doc`, a rebuilt document without the empty paragraphs the user made with Enter-Enter, so every later block is found at the wrong place. Reproduce first, in Vitest at the store and helper level. Resolve the cursor in the document it belongs to: read `cursorMap` (toggle.ts), `pmToMdastWithSources` (schema.ts) and `cursorBlock` (cursor-block.ts) before choosing, and add no second position table beside them. Whitespace the converter strips at a block's edges is part of the same class. The source view's caret not driving the panels is a separate accepted cut (`[3.19, …]`) and is out of scope, as is 6.10's stale-index fault. Each attempt appends its own `- [6.9] ` journal line (lesson [1.29]).",
+  "acceptance": "Red first, then green: with one, two and three empty paragraphs above, between and below, the block Rewrite and Reorder resolve is the one holding the caret, in a paragraph, a heading, a list item and a blockquote. A corpus leg inserts empty paragraphs before every top-level block of every fixture in index.json and asserts, for a caret in each block, that the resolved block is that block; a second, destructive leg deletes a block's first character. With the caret in an empty paragraph the panels show no active block or a neighbour by one stated rule, tested. An e2e case per panel: Enter-Enter, type, act, and the block acted on is the visible active one. A spec this task adds or changes runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.8"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.10",
+  "model": "opus",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Fix: a panel action right after typing in the source view can hit the wrong section or block (backlog `[review-3-r0, dispositions]` C5). `dispatch` settles the pending source burst first, but the handlers pass indices taken from the render before it: OutlineTree.tsx (drag end, and the drop preview), OutlinePanel.tsx (the question's `item.index`), ReorderPanel.tsx (sentences, blocks, sections), RewritePanel.tsx (cards, orphans, `card.pos`, selection). Read every handler in the four files; the list above comes from a reading, not a proof. Reproduce first. One rule in one helper: capture the item's identity when the user picks it up, settle, find the same item in the settled document, and act on it there; if it is no longer there exactly once, change nothing and say so in the panel. Settling when a drag starts is not enough, because the burst timer can commit during the drag. 6.9's wrong-coordinate fault is out of scope. Each attempt appends its own `- [6.10] ` journal line (lesson [1.29]).",
+  "acceptance": "Red first, then green: for every handler, a test types a heading or paragraph above the target inside the coalescing window (and, for drags, between pick-up and drop) and asserts that the action lands on the item picked, or changes no byte and reports it when the item is gone or has a twin that makes it ambiguous. A table in the test lists every handler of the four files that passes an index or position to the store, and the journal says how it was enumerated. No-op actions stay byte-identical over the corpus. One e2e case in the source view. A spec this task adds or changes runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.9"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.11",
+  "model": "sonnet",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Fix: undo and redo do nothing in places outside the editor (backlog `[review-3-r0, undo keys outside the editor …]`). `useStoreUndoKeys` (modes/undo-keys.ts) ignores every INPUT, so it does nothing while a radio button or checkbox has focus, and only Rewrite and Reorder mount it, so Outline and Produce have none. Mount it once at the component that owns the modes (App.tsx) and remove the two panel mounts. Exempt only controls that have their own text undo: text-entry inputs, textarea, contenteditable. While a dialog is open (settings, export, delete confirmation, rename or any other), the chord must not change the essay behind it. Each attempt appends its own `- [6.11] ` journal line (lesson [1.29]).",
+  "acceptance": "Tests over a table of every HTML input type and the other focus targets (button, body, textarea, contenteditable): the chord steps the store exactly once, or not at all, as listed; one press never steps twice; undo and redo both; Cmd on macOS, Ctrl elsewhere, through the existing platform switch. With each dialog open the chord changes no byte. An e2e case per mode: after New question and after an outline drop, without refocusing, undo then redo restore the exact bytes. A spec this task adds or changes runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.10"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.12",
+  "model": "opus",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Give the user a way out when `<name>.essaydown.json` is damaged (backlog `[review-3-r0, discard sidecar and switch — Michael]`). Today the essay itself saves, but the damaged companion file is refused on every save, so a document with unsaved changes cannot be switched, closed or renamed. Add an explicit action beside the error, never automatic. It opens a dialog (ConfirmDelete.tsx's pattern) that names the damaged file and its future copy and says in plain words what is lost and what is kept. MICHAEL'S CONDITIONS: ask before discarding anything; Cancel changes nothing; the renamed copy never overwrites an existing file; if the copy cannot be made, stop and leave the damaged file where it is; never touch the essay. TWO WORDINGS: (a) damaged while open: the app still holds the questions, rewrites and notes it loaded, and what may be lost is only what another program added; (b) damaged when opened: the app could not read it, so earlier questions, rewrites, saved variants and unplaced notes are only in the damaged file and will no longer show in the app. loadDocument must therefore remember which case it is; today it silently substitutes an empty sidecar. A file that is valid JSON of another version or shape is described as one this version cannot read, never as damaged. MECHANISM: one Rust command under the WorkspaceRoot contract, taking the bytes the dialog described: if the file on disk no longer equals them, refuse and change nothing; create the copy with create-new semantics (`create_new`, never `rename`, which overwrites on Unix) under a sibling name that does not end in `.essaydown.json`, trying the next number when a name is taken; write, sync, read back and compare; only then replace the original through the existing atomic write. A file that cannot be read at all (permissions, encoding) gets a clear message and no action. Each attempt appends its own `- [6.12] ` journal line (lesson [1.29]).",
+  "acceptance": "Rust tests with `ErrorKind` assertions: copy byte-identical to the damaged file; existing copies untouched and the next free number used; copy fails (unwritable folder) → original byte-identical, no new sidecar; bytes changed since the dialog → refused, nothing changed; replace fails after a good copy → original still in place; traversal, symlink and case-fold cases. Frontend tests: Cancel makes no command call and changes no byte in memory or on disk; no action runs without the confirmation; both wordings and the other-version wording appear in their own case only; after confirming, `flush()` is `saved` and switch, close and rename go through; existing guards 5–6c stay unedited and green. In every test the `.md` is byte-identical before and after the action. An e2e case on a real damaged file: Cancel, then confirm. The journal quotes the dialog's exact text for Michael. A spec this task adds or changes runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.11"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.13",
+  "model": "opus",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Ask pandoc which title it reads, instead of guessing (backlog `[review-4-r1, block-scalar title]`, `[review-4-r2, pandoc-unparseable block]`, `[review-4-r2, empty block-scalar title]`). Before the export, the Rust `export` command runs the same bundled pandoc with `-f gfm -t json` on the same bytes and reads `.meta.title` (serde_json is already a dependency). Principal probe, pandoc 3.11: `title: |` and `title: >` give MetaBlocks; `title: Real` MetaInlines; `title: |` with no body gives an empty MetaString; also MetaList and MetaBool. RULE: flatten the title to one line of text; no title, or empty text → send the file stem, as today; MetaBlocks → send the flattened text; anything else → send nothing, the user's own title stands. PANDOC CANNOT READ THE FRONT MATTER (exit 64, `Error parsing YAML metadata`): the real export fails the same way in every format, so do not start it; return a distinct error, and the dialog says in plain words that the problem is in the front matter at the top of the essay (the lines between the two `---` lines), that nothing was exported, and what to do, with pandoc's own line as a detail below. PROBE FAILS FOR ANY OTHER REASON, or takes longer than a fixed bound: kill it and export exactly as today, with today's title rule. Keep the child handle until it ends; today's `drop(child)` gives up the kill. The probe's output never reaches `export:progress`. Core gets no YAML reader (Michael, #review-4-r2). ONE TASK ONLY: if this cannot be finished, it goes back to Michael and no further task is planned from it. Each attempt appends its own `- [6.13] ` journal line (lesson [1.29]).",
+  "acceptance": "Tests against the real pandoc cover each shape above beside an absent title, with epubcheck 0 errors and `dc:title` equal to the rule's text, a non-BMP letter and `<`, `&` in a block title included; `title: Real` is never overridden. A colon-less line, `title: - a` and an unterminated quote each give the front-matter error in every preset, no output file is created, and an existing output file is byte-identical afterwards; a test asserts the message's words: front matter, top of the essay, `---`, nothing exported. Injected probe failures (cannot start, non-zero for another reason, output that is not JSON, never ends) each still export, with the same argv as before this task, and leave no pandoc process. The essay's bytes are never changed. An e2e case shows the front-matter message in the dialog. A spec this task adds or changes runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.12"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.14",
+  "model": "opus",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). PDF export no longer writes a working folder into the user's workspace, and works when the workspace's top folder cannot be written (Phase 4 r0 finding C13, `[review-4-r0, dispositions]`). For PDF only, run pandoc with a fresh private temporary directory as its working directory, an absolute `-o`, and an absolute `--resource-path` naming the document's folder and then the workspace root. Principal probe (pandoc 3.11, typst 0.15.1, read-only root, writable subfolder): exit 0, both images present, nothing left behind; with the document's folder alone, images addressed from the root are lost. `--pdf-engine` stays the literal `typst` (DECISIONS #064; read the comment above `pandoc_args`). `outcome.out_path` stays workspace-relative, because reveal uses it. A path containing the platform's list separator loses its images on the new route (probed for `:`), so that case keeps today's route. On Windows, check canonicalised `\\\\?\\` paths and record what was read, never claiming a pass from Linux. MICHAEL'S CONDITION: the temporary folder is removed even when the export fails or is cancelled. Own it with a guard that removes it when dropped, after the pandoc process has ended, on every return path. The dialog has no working Cancel during an export today and this task adds none; the cases are pandoc failing, a spawn failure, and the window or app closing during an export, which must end pandoc and remove the folder. A folder left by a crash is removed at the next export, matched by the app's own name prefix and never one in use. An output folder that cannot be written gives a plain message in every format. Each attempt appends its own `- [6.14] ` journal line (lesson [1.29]).",
+  "acceptance": "Tests with the real pandoc and typst: read-only root with a writable subfolder → PDF with both images by `pdfimages -list` (one beside the document, one addressed from the root); a watcher or listing taken during the export shows no new entry in the workspace but the output; DOCX, HTML and EPUB argv and working directory unchanged. The temporary folder is gone after success, pandoc failure, spawn failure, and a dropped export (the cancel case), each its own test, and no pandoc or typst process remains; a stale folder with the app's prefix is removed at the next export and a folder without it is left alone. The separator case keeps today's route and both images. An unwritable output folder gives the plain message and leaves an existing file byte-identical. An existing output is not damaged by a failed export. `export.spec.ts` green. A spec this task adds or changes runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.13"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.15",
+  "model": "sonnet",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Build only the installers PRD §4 lists (backlog `[plan.4.11 (#061), rpm bundle under targets \"all\"]`; Michael: drop the rpm). In apps/desktop/src-tauri/tauri.conf.json replace `\"targets\": \"all\"` with an explicit list: app, dmg, appimage, deb, msi. `app` stays because ci.yml's tauri-build job reads `bundle/macos/*.app`. This also drops the NSIS installer that `\"all\"` builds on Windows. Read the installed Tauri CLI's own schema and help for the accepted names. Release workflows, versions and the universal macOS target are 6.1's. Each attempt appends its own `- [6.15] ` journal line (lesson [1.29]).",
+  "acceptance": "A test reads tauri.conf.json and asserts the list equals the PRD's set plus `app`, with rpm and nsis absent. In the container, one foreground build bounded by `timeout 540` shows the CLI's own bundling line naming only deb and AppImage; if the bound or a download stops it, the journal quotes which bundles it had started. ci.yml's use of `bundle/macos/*.app` and the `--bundles dmg` job is quoted unchanged. The backlog line is closed by an appended line. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.14"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.16",
+  "model": "sonnet",
+  "description": "Phase 6 boundary task (DECISIONS #072, #073; Michael approved the list 2026-12-22). Tidy the r0 leftovers that can still be edited (`[review-4-r0, dispositions]`, docs/reviews/phase-4-r0-grok.md findings 4, 7, 9). G4: PRD's architecture tree names the files that exist (check each with `git ls-files`), keeps Phase 5–6 files marked as planned, and drops names nothing plans. G7: ci.yml's header comment says what epubcheck and html-validate are used for. G9: one-workflow.spec.ts's file comment and describe title name steps 1–7. G8, G10, G11 and G12 describe rows of passed tasks or generated text, which cannot be edited (DECISIONS #016; `sync-state` refuses it): close each with an appended backlog line saying so. G5 and G6 stay open. Edit no §8 row and nothing under ralph/. Each attempt appends its own `- [6.16] ` journal line (lesson [1.29]).",
+  "acceptance": "Every path in PRD's tree either exists or is marked planned, checked by a script whose output the journal quotes. `actionlint` clean. No task row in PRD §8 changed: `node ralph/validate-tasks.mjs` OK and `git diff` shows ralph/ untouched. The one-workflow spec's title change runs on both container legs, both summaries quoted. Long commands run as one foreground call bounded by `timeout 540`, output redirected to a file and grepped (CLAUDE.md). `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.15"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.17",
+  "model": "opus",
+  "execution": "interactive-principal",
+  "description": "Stop before 6.1 (DECISIONS #073; Michael, 2026-12-22: \"Stop before 6.1 and report\" and, on 6.1's text, \"Show me the new wording first. The release stays 0.1.0.\"). The principal reports 6.7–6.16 to Michael, shows them 6.1's proposed wording for the universal macOS build, the Windows installer's version number and a bounded build per Linux bundle, and commits the wording only as Michael approves it. Docs and graph only: docs/**, ralph/tasks.json, ralph/EXPECTED_COUNT.",
+  "acceptance": "DECISIONS records Michael's approval in their words; 6.1's row carries exactly the approved wording; the release version is still 0.1.0; `node ralph/validate-tasks.mjs` passes; `sync-state` run before 6.1 starts.",
+  "dependencies": [
+   "6.16"
+  ],
+  "phase": "6",
+  "targetBranch": "phase/6"
+ },
+ {
   "id": "6.1",
   "model": "sonnet",
   "description": "Release workflows + rc1: set all version fields (tauri.conf.json, Cargo.toml, package.json) to 0.1.0-rc1 with the equality test; release.yml on the final tag v* (publishes) and release-candidate.yml on push to ci/** refs (uploads installers as artifacts, publishes nothing) — both build: macOS universal .dmg, Linux .AppImage + .deb, Windows .msi with sidecars, SHA256SUMS.txt; docs/INSTALL.md with Gatekeeper (`xattr -dr com.apple.quarantine`), SmartScreen, and Arch (`fuse2` for AppImage) notes.",
   "acceptance": "Version test asserts 0.1.0-rc1 everywhere; release.yml and release-candidate.yml pass actionlint; a local `pnpm tauri build` in the container produces the Linux .AppImage and .deb and SHA256SUMS.txt verifies against them; INSTALL.md present.",
   "dependencies": [
-   "4.close"
+   "6.17"
   ],
   "needsCI": true,
   "ci": {
@@ -7527,7 +7659,7 @@
  {
   "id": "6.verify",
   "model": "sonnet",
-  "description": "Phase 6 verification: freeze dependencies (no lockfile change), run the full suite in the container, (release-candidate.yml already exists from 6.1) so the CI gate is the final-package gate: installers built from the exact product tree that will be tagged (the tagged commit adds only the review documents; docs/PUBLISH.md's manual check compares the packages rebuilt from the tagged commit against the digests in this gate's accepted.json).",
+  "description": "Phase 6 verification: freeze dependencies (no lockfile change), run the full suite in the container, (release-candidate.yml already exists from 6.1) so the CI gate is the final-package gate: installers built from the exact product tree that will be tagged (the tagged commit adds only the review documents; docs/PUBLISH.md's manual check compares the packages rebuilt from the tagged commit against the digests in this gate's accepted.json). The journal lists every line of docs/V1.1-BACKLOG.md whose hard stop is `6.verify` (the `[phase-6-boundary, every open line gets a deadline …]` line extends it to every open line), each as discharged, with the closing line or task, or still open; it fixes none, and the 6.5 reconciliation takes the open ones to Michael (DECISIONS #072).",
   "acceptance": "pnpm lint, pnpm test, cargo test green in the container; `git diff --stat` against the previous task shows no dependency-manifest or lockfile change.",
   "dependencies": [
    "6.6"
