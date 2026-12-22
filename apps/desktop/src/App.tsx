@@ -23,6 +23,8 @@ import ExportDialog from "./workspace/ExportDialog";
 import type { ExportIO, ExportOutcome } from "./workspace/export-sync";
 import FileTree from "./workspace/FileTree";
 import { basenameOf, dirnameOf, joinRelative, stemOf } from "./workspace/paths";
+import type { SidecarRefusal } from "./workspace/sidecar-sync";
+import SidecarRescue from "./workspace/SidecarRescue";
 import { readLastWorkspace, writeLastWorkspace } from "./workspace/storage";
 import { buildTree, type TreeEntry } from "./workspace/tree";
 
@@ -77,6 +79,19 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   // Beside `error`, never over it: a failed save's message stays while the switch waits.
   const [waiting, setWaiting] = useState<string | null>(null);
+  // The open document's sidecar is one the app cannot read, so no save is complete (task 6.12): shown
+  // as the error, with the action that sets the file aside.
+  const [refusal, setRefusal] = useState<SidecarRefusal | null>(null);
+  const refusedMessage = useRef<string | null>(null);
+  const showRefusal = useCallback((next: SidecarRefusal | null): void => {
+    const previous = refusedMessage.current;
+    refusedMessage.current = next?.message ?? null;
+    setRefusal(next);
+    // The error the pane reported for a refusal goes with it; any other error stays.
+    if (next === null) setError((current) => (current === previous ? null : current));
+  }, []);
+  // What came of that action; the copy's name is only known afterwards.
+  const [sidecarNote, setSidecarNote] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   // The missing-image warning (lesson [4.0]): shown beside the export, never thrown as an error.
@@ -354,6 +369,13 @@ function App() {
     if (root !== null) writeLastWorkspace({ folder: root, file: null });
   }, [root]);
 
+  const replaceSidecar = useCallback(async (confirmed: SidecarRefusal): Promise<void> => {
+    const outcome = await pane.current?.replaceSidecar(confirmed);
+    if (outcome === undefined) return;
+    setSidecarNote(outcome.message);
+    if (outcome.replaced) setWaiting(null);
+  }, []);
+
   const revealInFolder = useCallback(async (path: string): Promise<void> => {
     try {
       await invoke("reveal_in_folder", { path });
@@ -452,6 +474,7 @@ function App() {
             initial={openDoc.loaded}
             onUndoOpen={undoOpen}
             onError={setError}
+            onRefused={showRefusal}
             onStore={setStore}
             mode={mode}
             typewriterScroll={typewriterScroll}
@@ -481,10 +504,21 @@ function App() {
           }}
         />
       )}
-      {(error !== null || waiting !== null) && (
+      {(error !== null || waiting !== null || refusal !== null) && (
         <div className="workspace-error" data-testid="error">
-          {error}
+          {error !== refusal?.message && error}
+          {refusal !== null && openPath !== null && (
+            <SidecarRescue refusal={refusal} docPath={openPath} onReplace={(confirmed) => void replaceSidecar(confirmed)} />
+          )}
           {waiting !== null && <div data-testid="switch-waits">{waiting}</div>}
+        </div>
+      )}
+      {sidecarNote !== null && (
+        <div className="export-warning sidecar-note" data-testid="sidecar-note" role="status">
+          {sidecarNote}
+          <button type="button" data-testid="sidecar-note-dismiss" onClick={() => setSidecarNote(null)}>
+            Dismiss
+          </button>
         </div>
       )}
       {settingsOpen && (

@@ -1,6 +1,6 @@
 //! The IPC surface (PRD §6.4) built across 2.2 and 2.3: `open_folder`, `list_tree`, `read_doc`,
 //! `write_doc`, `read_sidecar`, `write_sidecar`, `new_file`, `rename_file`, `delete_to_trash`,
-//! `reveal_in_folder`, and 2.5's `watch_folder`. Each is a thin adapter over `workspace`'s pure path-resolution and file-I/O
+//! `reveal_in_folder`, 2.5's `watch_folder` and 6.12's `set_sidecar_aside`. Each is a thin adapter over `workspace`'s pure path-resolution and file-I/O
 //! functions, which carry all the logic cargo tests exercise directly.
 
 use std::path::{Path, PathBuf};
@@ -13,8 +13,8 @@ use crate::coach_key::{has_coach_key_with, BackendStatus, CoachKeyState, HasCoac
 use crate::export::{self, ExportError, ExportOutcome};
 use crate::settings::{read_settings_at, write_settings_at, SettingsError};
 use crate::workspace::{
-    self, delete_to_trash_at, read_doc_at, read_sidecar_at, save_image_at, write_doc_at,
-    write_sidecar_at, SystemTrash, TreeEntry, WorkspaceError,
+    self, delete_to_trash_at, read_doc_at, read_sidecar_at, save_image_at, set_sidecar_aside_at,
+    write_doc_at, write_sidecar_at, SystemTrash, TreeEntry, WorkspaceError,
 };
 use crate::watch::{watch_folder_at, FsChanged, FS_CHANGED};
 
@@ -87,6 +87,19 @@ pub fn write_sidecar(
     contents: String,
 ) -> Result<(), WorkspaceError> {
     write_sidecar_at(&current_root(&state)?, &path, &contents)
+}
+
+/// `set_sidecar_aside` (task 6.12): copies a sidecar the app cannot read to a new file beside it,
+/// then replaces it with `contents`; returns the copy's path. `expected` is the text the user was
+/// asked about, and a file that no longer holds it is refused.
+#[tauri::command]
+pub fn set_sidecar_aside(
+    state: tauri::State<WorkspaceState>,
+    path: String,
+    expected: String,
+    contents: String,
+) -> Result<String, WorkspaceError> {
+    set_sidecar_aside_at(&current_root(&state)?, &path, &expected, &contents)
 }
 
 /// `watch_folder` (PRD §6.4): emits `fs:changed` with `{ path }` for every document under
@@ -545,6 +558,26 @@ mod tests {
         )
         .expect("open_folder must be allowed by the app's capabilities");
         root
+    }
+
+    /// `set_sidecar_aside` is registered and allowed, with the frontend's argument names; its rules
+    /// are `workspace`'s tests.
+    #[test]
+    fn set_sidecar_aside_is_reachable_over_real_ipc() {
+        let (_app, webview) = test_app();
+        let root = open_test_workspace_with(&webview, &[("a.md", "essay"), ("a.essaydown.json", "{broken")]);
+        let args = serde_json::json!({ "path": "a.essaydown.json", "expected": "{broken", "contents": "{}" });
+        let copy = tauri::test::get_ipc_response(&webview, invoke_request("set_sidecar_aside", args.clone()))
+            .expect("set_sidecar_aside must be allowed by the app's capabilities")
+            .deserialize::<String>()
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(copy)).unwrap(), "{broken");
+        assert_eq!(std::fs::read_to_string(root.join("a.essaydown.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "essay");
+        // The wire name the frontend tells a changed file by.
+        let refused = tauri::test::get_ipc_response(&webview, invoke_request("set_sidecar_aside", args)).unwrap_err();
+        assert_eq!(refused, serde_json::json!("ChangedOnDisk"));
+        assert_eq!(refused, serde_json::to_value(WorkspaceError::ChangedOnDisk).unwrap());
     }
 
     /// Drives `export` over real IPC with the frontend's own argument casing (`App.tsx`'s

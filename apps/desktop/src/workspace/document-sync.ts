@@ -22,7 +22,7 @@
  *   {@link DocumentSync.reload} (take the disk's text, dropping the edit).
  *
  * **One operation at a time** (DECISIONS #review-2-r0 U1, U6). Every save, Keep mine, watcher
- * check and rename runs on one chain: the closure holds the in-flight promise, and each
+ * check, rename and {@link DocumentSync.exclusive} operation runs on one chain: the closure holds the in-flight promise, and each
  * operation awaits its predecessor before it touches the disk. So a {@link DocumentSync.flush}
  * during a write waits for it instead of re-reading the pre-write bytes (a spurious conflict), and
  * a watcher report during a write reads the file only after the write landed, where its own echo
@@ -150,6 +150,12 @@ export interface DocumentSync {
    * the barrier keeps the edit, rewritten, behind a conflict, so Keep mine writes the new stem.
    */
   renamed(rewrite: (text: string) => string, move: () => Promise<void>): Promise<RenameOutcome>;
+  /**
+   * Run `operation` on this module's chain, with no save, check or rename beside it (task 6.12: the
+   * sidecar's replacement). It decides nothing about the Markdown: `dirty`, `known` and the timers
+   * are as they were. Null, and `operation` never runs, once disposed; its rejection is rethrown.
+   */
+  exclusive<T>(operation: () => Promise<T>): Promise<T | null>;
   /** Stop every timer; later reports and edits are ignored. */
   dispose(): void;
   readonly dirty: boolean;
@@ -437,6 +443,15 @@ export function createDocumentSync(
       });
       if (moveError !== null) throw (moveError as { error: unknown }).error;
       return { moved, result };
+    },
+    exclusive<T>(operation: () => Promise<T>) {
+      return new Promise<T | null>((resolve, reject) => {
+        void serialised(async () => {
+          // Settled here, not by rejecting: the next operation awaits this one.
+          await (disposed ? Promise.resolve(null) : operation()).then(resolve, reject);
+          return "clean";
+        });
+      });
     },
     dispose() {
       disposed = true;

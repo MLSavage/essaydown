@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { attach, emptySidecar, format, outlineOf, parse, parseSidecar, rewriteAssetUrls, type Sidecar } from "@essaydown/core";
+import { attach, format, outlineOf, parse, rewriteAssetUrls, type Sidecar } from "@essaydown/core";
 import {
   bindCodeMirror,
   bindProseMirror,
@@ -43,7 +43,14 @@ import {
 import { createImageNodeView } from "./image-view";
 import { imagePastePlugin } from "./image-paste";
 import { sidecarPathFor, stemOf } from "./paths";
-import { createSidecarBaseline } from "./sidecar-sync";
+import {
+  createSidecarBaseline,
+  ownSidecarWrite,
+  refusalMessage,
+  sidecarAtOpen,
+  SidecarRefused,
+  type SidecarRefusal,
+} from "./sidecar-sync";
 import { installTestHook, type TestHookHost } from "./test-hook";
 
 /** What `loadDocument` read for one path: the file's bytes and its sidecar. */
@@ -54,21 +61,28 @@ export interface LoadedDocument {
    * The sidecar's raw JSON text exactly as read from disk; null when no sidecar file exists. Kept
    * even when it did not parse (`sidecar` is then the empty default) — an unreadable file is never
    * adopted as ours, and `chooseSidecarForWrite` re-reads and re-tries it on every save rather than
-   * treating it as a known-good baseline (DECISIONS #review-2-r0 U5).
+   * treating it as a known-good baseline (DECISIONS #review-2-r0 U5). The baseline made from this
+   * text is what remembers that the app never read the file (`SidecarBaseline.held`, task 6.12).
    */
   readonly sidecarRaw: string | null;
+}
+
+/** Why a sidecar that is there could not be read as text at all, in plain words. */
+function unreadableReason(error: unknown): string {
+  const kind = describe(error);
+  if (kind === "Io:PermissionDenied") return "its permissions do not let Essay Down read it";
+  if (kind === "Io:InvalidData") return "it is not a UTF-8 text file";
+  return `it could not be read (${kind})`;
 }
 
 /** `read_doc` + `read_sidecar` for a workspace-relative document path. */
 export async function loadDocument(path: string): Promise<LoadedDocument> {
   const text = await invoke<string>("read_doc", { path });
-  const raw = await invoke<string | null>("read_sidecar", { path: sidecarPathFor(path) });
-  if (raw === null) return { text, sidecar: emptySidecar(), sidecarRaw: null };
-  try {
-    return { text, sidecar: parseSidecar(JSON.parse(raw)), sidecarRaw: raw };
-  } catch {
-    return { text, sidecar: emptySidecar(), sidecarRaw: raw };
-  }
+  const sidecarPath = sidecarPathFor(path);
+  const raw = await invoke<string | null>("read_sidecar", { path: sidecarPath }).catch((error: unknown) => {
+    throw new Error(`${path} was not opened because of ${sidecarPath}: ${unreadableReason(error)}. Nothing was changed.`);
+  });
+  return { text, sidecar: sidecarAtOpen(raw), sidecarRaw: raw };
 }
 
 /** The one-line §6.1 banner text. */
@@ -91,6 +105,17 @@ export interface DocumentPaneHandle {
    * stem and writes them, and reads and writes `newPath` from the move on.
    */
   rename(newPath: string, move: () => Promise<void>): Promise<RenameOutcome>;
+  /**
+   * The user confirmed `refusal`'s dialog (task 6.12): copy the unreadable sidecar to a new file and
+   * put the app's own sidecar in its place. Called from that confirmation alone.
+   */
+  replaceSidecar(refusal: SidecarRefusal): Promise<SidecarReplacement>;
+}
+
+/** What {@link DocumentPaneHandle.replaceSidecar} did, and the line that tells the user. */
+export interface SidecarReplacement {
+  readonly replaced: boolean;
+  readonly message: string;
 }
 
 interface Props {
@@ -103,6 +128,8 @@ interface Props {
   /** §6.1's Undo-open: the user declined the first open of a non-canonical file. */
   readonly onUndoOpen: () => void;
   readonly onError: (message: string) => void;
+  /** A save was refused over an unreadable sidecar, or that no longer stands (null). */
+  readonly onRefused: (refusal: SidecarRefusal | null) => void;
   /**
    * The pane's document store, each time it is replaced (an open, a reload), and null when the
    * pane unmounts — so a mode's views outside the pane (the Outline's sidebar tree and question
@@ -126,6 +153,11 @@ function describe(error: unknown): string {
   return String(error);
 }
 
+/** A sidecar as its file's text. */
+function sidecarText(sidecar: Sidecar): string {
+  return `${JSON.stringify(sidecar, null, 2)}\n`;
+}
+
 /** What {@link createPaneSync} reads and drives in the pane; every member is called at call time. */
 export interface PaneSyncHost {
   /** The pane's store: a reload replaces it. */
@@ -141,6 +173,8 @@ export interface PaneSyncHost {
   /** The text the pane believes is on disk moved (document-sync.ts `knownChanged`). */
   knownChanged(text: string): void;
   error(message: string): void;
+  /** {@link Props.onRefused}, called before the refusal's own {@link error}. */
+  refused?(refusal: SidecarRefusal | null): void;
 }
 
 /** The pane's sync and its handle, wired to a {@link PaneSyncHost} (one per `initial`). */
@@ -163,7 +197,10 @@ export interface PaneSync extends DocumentPaneHandle {
  * **A sidecar not written is a failed save** (DECISIONS #review-3-r0 S3). A disk sidecar that does
  * not parse is never overwritten (DECISIONS #review-2-r0 U5), so the save's sidecar half is a
  * `MarkdownWritten` failure naming the sidecar: the Markdown baseline stays the written text, the
- * document stays dirty and `flush` is `failed`, so no caller drops the in-memory sidecar.
+ * document stays dirty and `flush` is `failed`, so no caller drops the in-memory sidecar. The user's
+ * way out is {@link DocumentPaneHandle.replaceSidecar}, offered with each such refusal and only while
+ * the last save was refused (task 6.12). A sidecar that cannot be read as text at all is refused
+ * with its reason and no offer: there are no bytes to show, copy or compare.
  */
 export function createPaneSync(initial: LoadedDocument, host: PaneSyncHost): PaneSync {
   // Set only while a save adopts the disk's sidecar into the store: external state, not an edit,
@@ -202,15 +239,25 @@ export function createPaneSync(initial: LoadedDocument, host: PaneSyncHost): Pan
           const sidecarPath = sidecarPathFor(at);
           // Re-read before writing: `watch.rs` reports `.md` paths only, so a sidecar-only change
           // by another writer is never seen except here (DECISIONS #review-2-r0 U5).
-          const diskRaw = await invoke<string | null>("read_sidecar", { path: sidecarPath });
+          const diskRaw = await invoke<string | null>("read_sidecar", { path: sidecarPath }).catch((error: unknown) => {
+            throw new Error(`${sidecarPath} was not saved: ${unreadableReason(error)}. The essay itself was saved.`);
+          });
           const choice = baseline.choose(diskRaw, root, sidecar);
           if (choice.action === "skip") {
-            throw new Error(`${sidecarPath} was not saved: ${describe(choice.error)}`);
+            throw new SidecarRefused({
+              path: sidecarPath,
+              raw: diskRaw ?? "",
+              problem: choice.problem,
+              held: baseline.held,
+              message: refusalMessage(sidecarPath, choice.problem),
+            });
           }
-          const raw = `${JSON.stringify(choice.sidecar, null, 2)}\n`;
+          const raw = sidecarText(choice.sidecar);
           await invoke("write_sidecar", { path: sidecarPath, contents: raw });
           baseline.wrote(raw, choice);
+          host.refused?.(null);
         } catch (error) {
+          host.refused?.(error instanceof SidecarRefused ? error.refusal : null);
           throw new MarkdownWritten(error);
         }
       },
@@ -232,16 +279,17 @@ export function createPaneSync(initial: LoadedDocument, host: PaneSyncHost): Pan
       now: () => Date.now(),
     },
   );
+  const flush = (): Promise<FlushResult> => {
+    // A source burst still inside its window is an edit the save must carry (task 3.19).
+    host.store().getState().settle();
+    return sync.flush();
+  };
   return {
     sync,
     storeChanged(state, previous) {
       if (state.document !== previous.document && !adopting) sync.edited();
     },
-    flush: () => {
-      // A source burst still inside its window is an edit the save must carry (task 3.19).
-      host.store().getState().settle();
-      return sync.flush();
-    },
+    flush,
     rename: (newPath, move) => {
       host.store().getState().settle();
       const oldStem = stemOf(host.path());
@@ -251,8 +299,47 @@ export function createPaneSync(initial: LoadedDocument, host: PaneSyncHost): Pan
         async () => {
           await move();
           host.moved(newPath);
+          // A refusal names the old path.
+          host.refused?.(null);
         },
       );
+    },
+    async replaceSidecar(refusal) {
+      try {
+        const copy = await sync.exclusive(async () => {
+          // Read as a save reads it: the pending burst committed, the root and the sidecar from one
+          // state, before the first `await`. An edit made during the call schedules its own save.
+          host.store().getState().settle();
+          const { root, sidecar } = host.store().getState().document;
+          const choice = ownSidecarWrite(sidecar, root);
+          const contents = sidecarText(choice.sidecar);
+          const made = await invoke<string>("set_sidecar_aside", { path: refusal.path, expected: refusal.raw, contents });
+          baseline.wrote(contents, choice);
+          host.refused?.(null);
+          return made;
+        });
+        if (copy === null) return { replaced: false, message: `${refusal.path} was left as it is: its essay was closed.` };
+        return { replaced: true, message: `${refusal.path} was replaced. The old file is kept as ${copy}.` };
+      } catch (error) {
+        const kind = describe(error);
+        if (kind !== "ChangedOnDisk" && kind !== "Io:NotFound") {
+          const why =
+            kind === "Io:PermissionDenied"
+              ? "Essay Down is not allowed to write in its folder"
+              : kind === "Io:StorageFull"
+                ? "the disk is full"
+                : kind;
+          return { replaced: false, message: `${refusal.path} was not replaced and is still where it was: ${why}.` };
+        }
+        // The question was about a file that is no longer there. An ordinary save reads what is, and
+        // asks again if the app cannot read that either.
+        host.refused?.(null);
+        await flush();
+        return {
+          replaced: false,
+          message: `${refusal.path} changed after you were asked about it, so it was not replaced.`,
+        };
+      }
     },
   };
 }
@@ -293,6 +380,7 @@ export default function DocumentPane({
   initial,
   onUndoOpen,
   onError,
+  onRefused,
   onStore,
   mode,
   typewriterScroll,
@@ -305,6 +393,7 @@ export default function DocumentPane({
   // replaces `store`.
   const pathRef = useRef(path);
   const errorRef = useRef(onError);
+  const refusedRef = useRef(onRefused);
   const storeRef = useRef(store);
   // Read by the question-hints plugin and the typewriter-scroll wrapper below, which both live
   // inside an effect scoped to `[store, root]` and must not rebuild the whole `EditorView` on
@@ -329,6 +418,7 @@ export default function DocumentPane({
   }, [path]);
   useLayoutEffect(() => {
     errorRef.current = onError;
+    refusedRef.current = onRefused;
     storeRef.current = store;
     modeRef.current = mode;
     typewriterScrollRef.current = typewriterScroll;
@@ -341,6 +431,7 @@ export default function DocumentPane({
   const paneSyncRef = useRef<PaneSync | null>(null);
 
   useEffect(() => {
+    let disposed = false;
     const paneSync = createPaneSync(initial, {
       store: () => storeRef.current,
       path: () => pathRef.current,
@@ -358,11 +449,13 @@ export default function DocumentPane({
         if (format(parse(text)) === text) setNonCanonical(false);
       },
       error: (message) => errorRef.current(message),
+      refused: (refusal) => {
+        if (!disposed) refusedRef.current(refusal);
+      },
     });
     const { sync } = paneSync;
     paneSyncRef.current = paneSync;
     let unlisten: (() => void) | null = null;
-    let disposed = false;
     void listen<{ path: string }>("fs:changed", (event) => {
       if (event.payload.path === pathRef.current) sync.changed();
     }).then((stop) => {
@@ -373,6 +466,8 @@ export default function DocumentPane({
       disposed = true;
       unlisten?.();
       sync.dispose();
+      // The refusal goes with the document it was about.
+      refusedRef.current(null);
       paneSyncRef.current = null;
     };
   }, [initial]);
@@ -403,6 +498,11 @@ export default function DocumentPane({
       flush: async () => (await paneSyncRef.current?.flush()) ?? "clean",
       rename: async (newPath, move) =>
         (await paneSyncRef.current?.rename(newPath, move)) ?? { moved: false, result: "failed" },
+      replaceSidecar: async (refusal) =>
+        (await paneSyncRef.current?.replaceSidecar(refusal)) ?? {
+          replaced: false,
+          message: `${refusal.path} was left as it is: its essay was closed.`,
+        },
     }),
     [],
   );

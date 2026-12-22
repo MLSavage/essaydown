@@ -1,5 +1,72 @@
 import type { Root } from "mdast";
-import { parseSidecar, refresh, type Sidecar } from "@essaydown/core";
+import { emptySidecar, parseSidecar, refresh, type Sidecar } from "@essaydown/core";
+
+/**
+ * Why a sidecar's text cannot be used (task 6.12). `damaged` is text that is not JSON. `unsupported`
+ * is well-formed JSON of another version or shape, which a newer Essay Down may have written, so it
+ * is never called damaged.
+ */
+export type SidecarProblem = "damaged" | "unsupported";
+
+/** A sidecar's text, read: the sidecar, or what is wrong with it. */
+export type SidecarReading =
+  | { readonly sidecar: Sidecar; readonly problem: null }
+  | { readonly sidecar: null; readonly problem: SidecarProblem };
+
+export function readSidecarText(raw: string): SidecarReading {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { sidecar: null, problem: "damaged" };
+  }
+  try {
+    return { sidecar: parseSidecar(value), problem: null };
+  } catch {
+    return { sidecar: null, problem: "unsupported" };
+  }
+}
+
+/** The sidecar a document opens with: `raw`'s own, or the empty one when there is none to read. */
+export function sidecarAtOpen(raw: string | null): Sidecar {
+  return (raw === null ? null : readSidecarText(raw).sidecar) ?? emptySidecar();
+}
+
+/**
+ * A save that left the sidecar alone because the app cannot read the file on disk (task 6.12): what
+ * the action beside the error, and its dialog, are about.
+ */
+export interface SidecarRefusal {
+  /** The sidecar's workspace-relative path. */
+  readonly path: string;
+  /** The file's text as that save read it; the replacement goes ahead only over these bytes. */
+  readonly raw: string;
+  readonly problem: SidecarProblem;
+  /**
+   * True when the app holds what the file held: it read it at open or at a later save, or there was
+   * no file then. False when the file could not be read at open and no save has read or written it
+   * since, so its contents never reached the app.
+   */
+  readonly held: boolean;
+  /** The error line shown beside the action. */
+  readonly message: string;
+}
+
+export function refusalMessage(path: string, problem: SidecarProblem): string {
+  const why =
+    problem === "damaged"
+      ? "the file on disk is damaged"
+      : "the file on disk is one this version of Essay Down cannot read";
+  return `${path} was not saved: ${why}. The essay itself was saved.`;
+}
+
+/** A refusal as the error a save rejects with. */
+export class SidecarRefused extends Error {
+  constructor(readonly refusal: SidecarRefusal) {
+    super(refusal.message);
+    this.name = "SidecarRefused";
+  }
+}
 
 /**
  * The write-time half of the sidecar's autosave (task 2.19, DECISIONS #review-2-r0 U5): decides,
@@ -22,6 +89,7 @@ export interface SidecarWrite {
 export interface SidecarSkip {
   readonly action: "skip";
   readonly error: unknown;
+  readonly problem: SidecarProblem;
 }
 
 export type SidecarWriteChoice = SidecarWrite | SidecarSkip;
@@ -47,16 +115,20 @@ export function chooseSidecarForWrite(
   root: Root,
 ): SidecarWriteChoice {
   if (diskRaw !== null) {
-    let disk: Sidecar;
-    try {
-      disk = parseSidecar(JSON.parse(diskRaw));
-    } catch (error) {
-      return { action: "skip", error };
+    const disk = readSidecarText(diskRaw);
+    if (disk.sidecar === null) {
+      return { action: "skip", error: new Error(disk.problem), problem: disk.problem };
     }
     if (diskRaw !== knownRaw) {
-      return { action: "write", sidecar: refresh(disk, root), basis: inMemory, adopted: true };
+      return { action: "write", sidecar: refresh(disk.sidecar, root), basis: inMemory, adopted: true };
     }
   }
+  return ownSidecarWrite(inMemory, root);
+}
+
+/** The write of the pane's own sidecar: what a save makes of an unchanged disk, and what the user
+ * confirms over a file the app cannot read (task 6.12). */
+export function ownSidecarWrite(inMemory: Sidecar, root: Root): SidecarWrite {
   return { action: "write", sidecar: refresh(inMemory, root), basis: inMemory, adopted: false };
 }
 
@@ -94,14 +166,21 @@ export interface SidecarBaseline {
    * in-app edit made during the write), which is then kept and written by the save it scheduled.
    */
   wrote(raw: string, choice: SidecarWrite): void;
+  /** {@link SidecarRefusal.held}: whether the baseline is a text the app read or wrote. */
+  readonly held: boolean;
 }
 
 export function createSidecarBaseline(initialRaw: string | null, owner: SidecarOwner): SidecarBaseline {
   let raw = initialRaw;
+  let held = initialRaw === null || readSidecarText(initialRaw).problem === null;
   return {
+    get held() {
+      return held;
+    },
     choose: (diskRaw, root, inMemory) => chooseSidecarForWrite(raw, diskRaw, inMemory, root),
     wrote: (nextRaw, choice) => {
       raw = nextRaw;
+      held = true;
       if (choice.adopted && owner.current() === choice.basis) owner.adopt(choice.sidecar);
     },
   };

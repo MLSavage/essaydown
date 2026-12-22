@@ -197,6 +197,18 @@ export default defineConfig({
           functions: 0,
           lines: 0,
         },
+        "apps/desktop/src/workspace/ConfirmReplaceSidecar.tsx": {
+          statements: 100,
+          branches: 100,
+          functions: 100,
+          lines: 100,
+        },
+        "apps/desktop/src/workspace/SidecarRescue.tsx": {
+          statements: 100,
+          branches: 100,
+          functions: 100,
+          lines: 100,
+        },
         "apps/desktop/src/workspace/ContextMenu.tsx": {
           statements: 0,
           branches: 0,

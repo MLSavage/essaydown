@@ -8,6 +8,7 @@ import { isMacPlatform } from "../apps/desktop/src/modes/modes.js";
 import { DIALOG_SELECTOR, installUndoKeys } from "../apps/desktop/src/modes/undo-keys.js";
 import SettingsDialog from "../apps/desktop/src/settings/SettingsDialog.js";
 import ConfirmDelete from "../apps/desktop/src/workspace/ConfirmDelete.js";
+import ConfirmReplaceSidecar from "../apps/desktop/src/workspace/ConfirmReplaceSidecar.js";
 import ExportDialog from "../apps/desktop/src/workspace/ExportDialog.js";
 import FileTree from "../apps/desktop/src/workspace/FileTree.js";
 import { Panel, type HostNode } from "./panel-harness.js";
@@ -275,6 +276,13 @@ const DIALOGS: readonly (readonly [string, () => Panel])[] = [
   ["settings", () => new Panel(SettingsDialog as never, { io: settingsIO, onClose: none })],
   ["export", () => new Panel(ExportDialog as never, { io: {}, docPath: "a.md", onClose: none, onWarning: none })],
   ["delete confirmation", () => new Panel(ConfirmDelete as never, { path: "a.md", onCancel: none, onConfirm: none })],
+  [
+    "sidecar replacement",
+    () => {
+      const refusal = { path: "a.essaydown.json", raw: "{", problem: "damaged", held: true, message: "" };
+      return new Panel(ConfirmReplaceSidecar as never, { refusal, docPath: "a.md", onCancel: none, onConfirm: none });
+    },
+  ],
   ["rename", () => new Panel(FileTree as never, { ...treeProps, renamingPath: "a.md" })],
 ];
 

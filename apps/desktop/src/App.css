@@ -293,6 +293,19 @@ button:disabled {
   margin-top: 12px;
 }
 
+/* Task 6.12: this dialog opens from the error box, whose red text it must not inherit. */
+.replace-sidecar-dialog {
+  box-sizing: border-box;
+  max-width: 560px;
+  color: #0f0f0f;
+}
+
+/* Above the error box, which stays when the file could not be replaced. */
+.export-warning.sidecar-note {
+  bottom: auto;
+  top: 12px;
+}
+
 .settings-overlay {
   position: fixed;
   inset: 0;

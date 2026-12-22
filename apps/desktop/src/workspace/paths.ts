@@ -33,6 +33,12 @@ export function sidecarPathFor(relative: string): string {
   return joinRelative(dirnameOf(relative), `${stemOf(relative)}.essaydown.json`);
 }
 
+/** The first name `set_sidecar_aside` tries for its copy (workspace.rs `write_copy_beside`); a taken
+ * name moves it to the next number, so the copy's real path is the command's answer. */
+export function sidecarCopyPathFor(sidecar: string): string {
+  return sidecar.replace(/\.essaydown\.json$/, ".essaydown.copy-1.json");
+}
+
 /** `assets/<stem>` beside the document (PRD §6.4). */
 export function assetsPathFor(relative: string): string {
   return joinRelative(dirnameOf(relative), `assets/${stemOf(relative)}`);

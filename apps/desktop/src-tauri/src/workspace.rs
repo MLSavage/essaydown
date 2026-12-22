@@ -19,6 +19,8 @@ pub enum WorkspaceError {
     InvalidPath,
     /// The resolved path is not strictly beneath the workspace root.
     PathOutsideWorkspace,
+    /// `set_sidecar_aside` only: the file no longer holds the bytes the user was asked about.
+    ChangedOnDisk,
     /// Any other I/O failure (e.g. permission denied), carrying the kind rather than a message.
     Io(io::ErrorKind),
 }
@@ -37,6 +39,7 @@ impl serde::Serialize for WorkspaceError {
             WorkspaceError::NoWorkspace => "NoWorkspace".to_string(),
             WorkspaceError::InvalidPath => "InvalidPath".to_string(),
             WorkspaceError::PathOutsideWorkspace => "PathOutsideWorkspace".to_string(),
+            WorkspaceError::ChangedOnDisk => "ChangedOnDisk".to_string(),
             WorkspaceError::Io(kind) => format!("Io:{kind:?}"),
         };
         serializer.serialize_str(&s)
@@ -246,6 +249,105 @@ pub fn write_sidecar_at(root: &Path, relative: &str, contents: &str) -> Result<(
     atomic_write(&path, contents.as_bytes()).map_err(WorkspaceError::from)
 }
 
+/// The suffix `sidecar_relative_for` gives every sidecar, and the one no copy may carry.
+const SIDECAR_SUFFIX: &str = ".essaydown.json";
+
+/// Creates the first free `<stem>.essaydown.copy-<n>.json` in `dir` (n from 1) and writes `bytes` to
+/// it: `create_new`, so no existing file, directory or symlink of that name is ever opened, then
+/// write, sync, read back and compare. A copy that could not be finished is removed again; it is
+/// this call's own file. `permissions` are the original's, so a private file's copy stays private.
+fn write_copy_beside(
+    dir: &Path,
+    stem: &str,
+    bytes: &[u8],
+    permissions: std::fs::Permissions,
+) -> io::Result<(String, PathBuf)> {
+    use std::io::Write as _;
+    let mut n: u64 = 1;
+    loop {
+        let name = format!("{stem}.essaydown.copy-{n}.json");
+        let path = dir.join(&name);
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                n = n.checked_add(1).ok_or(io::ErrorKind::Other)?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let written = (|| -> io::Result<()> {
+            file.set_permissions(permissions)?;
+            file.write_all(bytes)?;
+            fault("write-copy")?;
+            file.sync_all()?;
+            if std::fs::read(&path)? != bytes {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        })();
+        drop(file);
+        return match written {
+            Ok(()) => Ok((name, path)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                Err(e)
+            }
+        };
+    }
+}
+
+/// `set_sidecar_aside` (task 6.12): copies the sidecar `relative`, which the app cannot read, to a
+/// new sibling file, then replaces it with `contents`. Returns the copy's workspace-relative path.
+///
+/// `expected` is the text the user was shown the question about. A file that holds anything else,
+/// when the call starts or once the copy is made, is `ChangedOnDisk`. Any error leaves the sidecar
+/// as it is on disk. The copy is then removed only while the original still holds the same bytes, so
+/// the bytes the user was shown are never removed from the folder by this call.
+///
+/// Only a sidecar is accepted (`InvalidPath` otherwise), and not one that is a symlink: the write
+/// would land on the link's target, which can be the essay itself.
+pub fn set_sidecar_aside_at(
+    root: &Path,
+    relative: &str,
+    expected: &str,
+    contents: &str,
+) -> Result<String, WorkspaceError> {
+    let path = resolve_workspace_path(root, relative, false)?;
+    let requested = Path::new(relative);
+    let name = requested.file_name().ok_or(WorkspaceError::InvalidPath)?.to_string_lossy().into_owned();
+    let stem = name.strip_suffix(SIDECAR_SUFFIX).ok_or(WorkspaceError::InvalidPath)?;
+    if std::fs::symlink_metadata(root.join(requested))?.file_type().is_symlink() {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    let dir = path.parent().ok_or(WorkspaceError::InvalidPath)?;
+
+    let unchanged = || -> io::Result<bool> { Ok(std::fs::read(&path)? == expected.as_bytes()) };
+    if !unchanged()? {
+        return Err(WorkspaceError::ChangedOnDisk);
+    }
+    let permissions = std::fs::metadata(&path)?.permissions();
+    let (copy_name, copy) = write_copy_beside(dir, stem, expected.as_bytes(), permissions)?;
+
+    #[cfg(test)]
+    after_copy(&path);
+    let replaced = match unchanged() {
+        Ok(true) => fault("replace-sidecar")
+            .and_then(|()| atomic_write(&path, contents.as_bytes()))
+            .map_err(WorkspaceError::from),
+        // Another program wrote the file during the copy: its bytes stay, and so does the copy.
+        Ok(false) => Err(WorkspaceError::ChangedOnDisk),
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = replaced {
+        if unchanged().unwrap_or(false) {
+            let _ = std::fs::remove_file(&copy);
+        }
+        return Err(e);
+    }
+    let parent = requested.parent().unwrap_or(Path::new(""));
+    Ok(to_posix(&parent.join(copy_name)))
+}
+
 /// The document's file stem (`a.md` -> `a`), the name `new_file`/`rename_file`/`delete_to_trash`
 /// derive the sidecar and assets-directory names from.
 fn file_stem_of(relative: &str) -> Option<String> {
@@ -421,11 +523,24 @@ pub fn rename_file_at(
 
 #[cfg(test)]
 thread_local! {
-    /// Test seam for `rename_file_at`: the named steps fail with the given kind, on this thread only.
+    /// Test seam for `rename_file_at` and `set_sidecar_aside_at`: the named steps fail with the given kind, on this thread only.
     static FAULTS: std::cell::RefCell<Vec<(&'static str, io::ErrorKind)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `rename_file_at`'s fault seam: `Ok(())` outside tests; in a test, the error a step was told to raise.
+#[cfg(test)]
+thread_local! {
+    /// Test seam for `set_sidecar_aside_at`: bytes another program writes once the copy is made.
+    static WRITE_AFTER_COPY: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn after_copy(sidecar: &Path) {
+    if let Some(bytes) = WRITE_AFTER_COPY.with(|slot| slot.borrow_mut().take()) {
+        std::fs::write(sidecar, bytes).unwrap();
+    }
+}
+
+/// The fault seam of `rename_file_at` and `set_sidecar_aside_at`: `Ok(())` outside tests; in a test, the error a step was told to raise.
 #[cfg(test)]
 fn fault(step: &str) -> io::Result<()> {
     FAULTS.with(|faults| match faults.borrow().iter().find(|(name, _)| *name == step) {
@@ -1280,6 +1395,255 @@ mod tests {
             "img"
         );
         assert!(!root.join("assets").join("b").exists());
+    }
+
+    // --- set_sidecar_aside ---
+
+    const ESSAY: &str = "# Essay\n\nWords.\n";
+    const DAMAGED: &str = "{\"version\":1,\"title\":\"caf\u{e9}\",,\r\n";
+    const FRESH: &str = "{\"version\":1}\n";
+
+    /// A folder with an essay and a sidecar the app cannot read.
+    fn damaged_workspace() -> PathBuf {
+        let root = scratch_dir();
+        std::fs::write(root.join("a.md"), ESSAY).unwrap();
+        std::fs::write(root.join("a.essaydown.json"), DAMAGED).unwrap();
+        root
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The folder is exactly as `damaged_workspace` made it.
+    fn assert_untouched(root: &Path) {
+        assert_eq!(names_in(root), ["a.essaydown.json", "a.md"]);
+        assert_eq!(std::fs::read(root.join("a.essaydown.json")).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
+    }
+
+    #[test]
+    fn set_aside_copies_the_bytes_then_replaces_the_sidecar_and_leaves_the_essay() {
+        let root = damaged_workspace();
+        let copy = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap();
+        assert_eq!(copy, "a.essaydown.copy-1.json");
+        assert!(!copy.ends_with(SIDECAR_SUFFIX));
+        assert_eq!(std::fs::read(root.join(&copy)).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.essaydown.json")).unwrap(), FRESH.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
+        assert_eq!(names_in(&root), ["a.essaydown.copy-1.json", "a.essaydown.json", "a.md"]);
+    }
+
+    #[test]
+    fn set_aside_in_a_subfolder_returns_a_workspace_relative_copy() {
+        let root = scratch_dir();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.essaydown.json"), DAMAGED).unwrap();
+        let copy = set_sidecar_aside_at(&root, "sub/a.essaydown.json", DAMAGED, FRESH).unwrap();
+        assert_eq!(copy, "sub/a.essaydown.copy-1.json");
+        assert_eq!(std::fs::read(root.join("sub").join("a.essaydown.copy-1.json")).unwrap(), DAMAGED.as_bytes());
+    }
+
+    #[test]
+    fn set_aside_never_touches_an_existing_copy_and_takes_the_next_free_number() {
+        let root = damaged_workspace();
+        std::fs::write(root.join("a.essaydown.copy-1.json"), "first").unwrap();
+        // A directory holds a name as much as a file does.
+        std::fs::create_dir(root.join("a.essaydown.copy-2.json")).unwrap();
+        std::fs::write(root.join("a.essaydown.copy-4.json"), "fourth").unwrap();
+        let copy = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap();
+        assert_eq!(copy, "a.essaydown.copy-3.json");
+        assert_eq!(std::fs::read(root.join(copy)).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read_to_string(root.join("a.essaydown.copy-1.json")).unwrap(), "first");
+        assert!(names_in(&root.join("a.essaydown.copy-2.json")).is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("a.essaydown.copy-4.json")).unwrap(), "fourth");
+    }
+
+    /// A dangling symlink at the copy's name reads as absent, and a plain create would write through it.
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_does_not_write_through_a_dangling_symlink_at_the_copy_name() {
+        let root = damaged_workspace();
+        let outside = scratch_dir();
+        std::os::unix::fs::symlink(outside.join("target"), root.join("a.essaydown.copy-1.json")).unwrap();
+        let copy = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap();
+        assert_eq!(copy, "a.essaydown.copy-2.json");
+        assert!(names_in(&outside).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_keeps_the_mode_on_the_copy_and_the_new_sidecar() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = damaged_workspace();
+        let sidecar = root.join("a.essaydown.json");
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let copy = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap();
+        for path in [root.join(copy), sidecar] {
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn set_aside_in_an_unwritable_folder_changes_nothing() {
+        let root = damaged_workspace();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        #[cfg(windows)]
+        deny_write_access(&root);
+
+        let result = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        allow_write_access(&root);
+
+        assert!(matches!(result.unwrap_err(), WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+        assert_untouched(&root);
+    }
+
+    #[test]
+    fn set_aside_with_a_copy_that_fails_part_way_removes_it_and_changes_nothing() {
+        let root = damaged_workspace();
+        let _faults = Faults::arm(&[("write-copy", io::ErrorKind::StorageFull)]);
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::StorageFull)));
+        assert_untouched(&root);
+    }
+
+    #[test]
+    fn set_aside_whose_replace_fails_leaves_the_original_in_place() {
+        let root = damaged_workspace();
+        let _faults = Faults::arm(&[("replace-sidecar", io::ErrorKind::StorageFull)]);
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::StorageFull)));
+        assert_untouched(&root);
+    }
+
+    #[test]
+    fn set_aside_refuses_bytes_that_changed_since_the_question() {
+        let root = damaged_workspace();
+        for expected in ["{other", "", FRESH] {
+            let err = set_sidecar_aside_at(&root, "a.essaydown.json", expected, FRESH).unwrap_err();
+            assert!(matches!(err, WorkspaceError::ChangedOnDisk));
+            assert_untouched(&root);
+        }
+    }
+
+    #[test]
+    fn set_aside_refuses_bytes_that_change_while_the_copy_is_made() {
+        let root = damaged_workspace();
+        WRITE_AFTER_COPY.with(|slot| *slot.borrow_mut() = Some(b"{\"version\":1,\"title\":\"repaired\"}".to_vec()));
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::ChangedOnDisk));
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.essaydown.json")).unwrap(),
+            "{\"version\":1,\"title\":\"repaired\"}"
+        );
+        // The bytes the user was shown are now only in the copy, so it stays.
+        assert_eq!(std::fs::read(root.join("a.essaydown.copy-1.json")).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
+    }
+
+    #[test]
+    fn set_aside_of_a_missing_sidecar_is_not_found_and_creates_nothing() {
+        let root = scratch_dir();
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::NotFound)));
+        assert!(names_in(&root).is_empty());
+    }
+
+    #[test]
+    fn set_aside_accepts_only_a_sidecar_path() {
+        let root = damaged_workspace();
+        std::fs::write(root.join("a.essaydown.json.md"), ESSAY).unwrap();
+        for path in ["a.md", "a.essaydown.json.md"] {
+            let err = set_sidecar_aside_at(&root, path, ESSAY, FRESH).unwrap_err();
+            assert!(matches!(err, WorkspaceError::InvalidPath));
+            assert_eq!(std::fs::read(root.join(path)).unwrap(), ESSAY.as_bytes());
+        }
+        assert_eq!(names_in(&root), ["a.essaydown.json", "a.essaydown.json.md", "a.md"]);
+    }
+
+    #[test]
+    fn set_aside_rejects_traversal_absolute_and_empty_paths() {
+        let root = damaged_workspace();
+        std::fs::create_dir(root.join("inside")).unwrap();
+        let inside = root.join("inside");
+        let err = set_sidecar_aside_at(&inside, "../a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::PathOutsideWorkspace));
+        for path in [root.join("a.essaydown.json").to_str().unwrap(), ""] {
+            let err = set_sidecar_aside_at(&root, path, DAMAGED, FRESH).unwrap_err();
+            assert!(matches!(err, WorkspaceError::InvalidPath));
+        }
+        assert!(names_in(&inside).is_empty());
+        std::fs::remove_dir(inside).unwrap();
+        assert_untouched(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_rejects_a_symlink_out_of_the_workspace() {
+        let root = scratch_dir();
+        let outside = damaged_workspace();
+        std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("a.essaydown.json"), root.join("a.essaydown.json")).unwrap();
+        for path in ["dir/a.essaydown.json", "a.essaydown.json"] {
+            let err = set_sidecar_aside_at(&root, path, DAMAGED, FRESH).unwrap_err();
+            assert!(matches!(err, WorkspaceError::PathOutsideWorkspace));
+        }
+        assert_untouched(&outside);
+        assert_eq!(names_in(&root), ["a.essaydown.json", "dir"]);
+    }
+
+    /// Without the symlink rule the replacement would be written over the essay.
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_rejects_a_sidecar_that_is_a_symlink_to_the_essay() {
+        let root = scratch_dir();
+        std::fs::write(root.join("a.md"), ESSAY).unwrap();
+        std::os::unix::fs::symlink(root.join("a.md"), root.join("a.essaydown.json")).unwrap();
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", ESSAY, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::InvalidPath));
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
+        assert_eq!(names_in(&root), ["a.essaydown.json", "a.md"]);
+    }
+
+    /// Case-fold, inside the folder. Where names fold (macOS, Windows), a copy differing only in case
+    /// holds its number; where they do not (this container), it is another file. Neither is written.
+    #[test]
+    fn set_aside_never_overwrites_a_copy_that_differs_only_in_case() {
+        let root = damaged_workspace();
+        std::fs::write(root.join("A.Essaydown.Copy-1.JSON"), "other case").unwrap();
+        let folds = root.join("a.essaydown.copy-1.json").exists();
+        let copy = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap();
+        assert_eq!(copy, if folds { "a.essaydown.copy-2.json" } else { "a.essaydown.copy-1.json" });
+        assert_eq!(std::fs::read(root.join(copy)).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read_to_string(root.join("A.Essaydown.Copy-1.JSON")).unwrap(), "other case");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn set_aside_rejects_a_case_folded_escape() {
+        let root = scratch_dir();
+        let outside = damaged_workspace();
+        let folded = outside.file_name().unwrap().to_str().unwrap().to_uppercase();
+        let err = set_sidecar_aside_at(&root, &format!("../{folded}/a.essaydown.json"), DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::PathOutsideWorkspace));
+        assert_untouched(&outside);
     }
 
     // --- delete_to_trash ---
