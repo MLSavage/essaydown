@@ -138,10 +138,10 @@ export default defineConfig({
           lines: 100,
         },
         "apps/desktop/src/modes/undo-keys.ts": {
-          statements: 0,
-          branches: 0,
-          functions: 0,
-          lines: 0,
+          statements: 93,
+          branches: 100,
+          functions: 75,
+          lines: 95,
         },
         "apps/desktop/src/outline/OutlinePanel.tsx": {
           statements: 60,

@@ -134,7 +134,7 @@ class Session {
         };
       },
     });
-    this.panel = new Panel(component as never, { store: this.store, mac: false });
+    this.panel = new Panel(component as never, { store: this.store });
     dropped.ids = [];
     this.panel.render();
   }

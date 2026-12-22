@@ -13,7 +13,7 @@ export type ConfirmDeleteProps = {
 export default function ConfirmDelete({ path, onCancel, onConfirm }: ConfirmDeleteProps) {
   const items = [path, sidecarPathFor(path), assetsPathFor(path)];
   return (
-    <div className="confirm-delete-overlay" data-testid="confirm-delete">
+    <div className="confirm-delete-overlay" role="dialog" aria-modal="true" data-testid="confirm-delete">
       <div className="confirm-delete-dialog">
         <p>Move to trash:</p>
         <ul data-testid="confirm-delete-list">

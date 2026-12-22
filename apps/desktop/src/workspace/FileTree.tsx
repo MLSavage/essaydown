@@ -46,6 +46,7 @@ function RenameInput({
       ref={input}
       className="file-tree-rename-input"
       data-testid="rename-input"
+      data-dialog
       value={value}
       onChange={(event) => setValue(event.currentTarget.value)}
       onClick={(event) => event.stopPropagation()}

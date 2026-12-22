@@ -7,6 +7,7 @@ import "./App.css";
 import type { DocumentStore } from "@essaydown/editor";
 import ModeBar from "./modes/ModeBar";
 import { DEFAULT_MODE, isMacPlatform, modeForKey, type Mode } from "./modes/modes";
+import { useStoreUndoKeys } from "./modes/undo-keys";
 import OutlinePanel from "./outline/OutlinePanel";
 import OutlineTree from "./outline/OutlineTree";
 import ReorderPanel from "./reorder/ReorderPanel";
@@ -95,6 +96,8 @@ function App() {
   // editor (task 3.2); null when no document is open.
   const [store, setStore] = useState<DocumentStore | null>(null);
   const mac = useMemo(() => isMacPlatform(navigator.platform), []);
+  // Undo and redo outside the editor, for every mode (task 6.11).
+  useStoreUndoKeys(openDoc === null ? null : store, mac);
   // Settings' `typewriterScroll` (task 2.7), read here only for Produce mode's own behaviour
   // (task 3.3); the dialog still owns the setting's load/save, and reports a toggle back up here.
   const [typewriterScroll, setTypewriterScroll] = useState(DEFAULT_SETTINGS.typewriterScroll);
@@ -456,8 +459,8 @@ function App() {
           />
         )}
       </main>
-      {mode === "rewrite" && store !== null && openDoc !== null && <RewritePanel store={store} mac={mac} />}
-      {mode === "reorder" && store !== null && openDoc !== null && <ReorderPanel store={store} mac={mac} />}
+      {mode === "rewrite" && store !== null && openDoc !== null && <RewritePanel store={store} />}
+      {mode === "reorder" && store !== null && openDoc !== null && <ReorderPanel store={store} />}
       {contextMenu !== null && (
         <ContextMenu
           target={contextMenu}

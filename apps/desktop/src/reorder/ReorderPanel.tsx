@@ -40,13 +40,10 @@ import {
   type ItemKind,
   type PickedItem,
 } from "../modes/items";
-import { useStoreUndoKeys } from "../modes/undo-keys";
 import { useActions } from "../modes/use-actions";
 
 interface Props {
   readonly store: DocumentStore;
-  /** Cmd (macOS) or Ctrl (elsewhere), as the mode chords and the editor's `Mod-` read it. */
-  readonly mac: boolean;
 }
 
 /** The caret's top-level block and the blocks between the headings around it (its section's own). */
@@ -117,7 +114,7 @@ function preview(text: string): string {
  * committed during the drag or by the drop itself. A drop that finds either of them gone or
  * ambiguous changes nothing and says so here.
  */
-export default function ReorderPanel({ store, mac }: Props) {
+export default function ReorderPanel({ store }: Props) {
   const document = useDocumentState(store);
   const cursor = useSyncExternalStore(store.subscribe, () => store.getState().cursor);
   const cursorDocument = useSyncExternalStore(store.subscribe, () => store.getState().cursorDocument);
@@ -128,7 +125,6 @@ export default function ReorderPanel({ store, mac }: Props) {
   }, [document, cursor, cursorDocument]);
   const sentences = useMemo(() => (focus === null ? null : rewriteCards(document, focus.at)), [document, focus]);
   const sections = useMemo(() => outlineOf(document), [document]);
-  useStoreUndoKeys(store, mac);
 
   const dropSentence = (from: PickedItem<readonly [number, number]>, to: PickedItem<readonly [number, number]>): void => {
     run(onItems([from, to], moveSentence));

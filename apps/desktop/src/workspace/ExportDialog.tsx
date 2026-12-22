@@ -82,7 +82,7 @@ export default function ExportDialog({ io, docPath, onClose, onWarning }: Export
   }
 
   return (
-    <div className="settings-overlay" data-testid="export-dialog">
+    <div className="settings-overlay" role="dialog" aria-modal="true" data-testid="export-dialog">
       <div className="settings-dialog">
         <h2>Export</h2>
         <label className="settings-row">

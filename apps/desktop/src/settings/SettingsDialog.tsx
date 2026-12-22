@@ -52,7 +52,7 @@ export default function SettingsDialog({ io, onClose, onTypewriterScrollChange }
   };
 
   return (
-    <div className="settings-overlay" data-testid="settings-dialog">
+    <div className="settings-overlay" role="dialog" aria-modal="true" data-testid="settings-dialog">
       <div className="settings-dialog">
         <h2>Settings</h2>
         <label className="settings-row">

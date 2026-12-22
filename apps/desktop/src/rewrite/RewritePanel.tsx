@@ -34,14 +34,11 @@ import {
   rowIds,
   type PickedItem,
 } from "../modes/items";
-import { useStoreUndoKeys } from "../modes/undo-keys";
 import { useActions } from "../modes/use-actions";
 import { useRows } from "../modes/use-rows";
 
 interface Props {
   readonly store: DocumentStore;
-  /** Cmd (macOS) or Ctrl (elsewhere), as the mode chords and the editor's `Mod-` read it. */
-  readonly mac: boolean;
 }
 
 /** What the sidebar lists: the top-level blocks it shows cards for, and where the caret is. */
@@ -93,7 +90,7 @@ function sentenceId(row: number): string {
  * and is reported here. An add-variant field settles the source view's pending burst when it takes
  * focus, so no commit replaces the cards under a half-typed draft.
  */
-export default function RewritePanel({ store, mac }: Props) {
+export default function RewritePanel({ store }: Props) {
   const document = useDocumentState(store);
   const cursor = useSyncExternalStore(store.subscribe, () => store.getState().cursor);
   const cursorDocument = useSyncExternalStore(store.subscribe, () => store.getState().cursorDocument);
@@ -140,7 +137,6 @@ export default function RewritePanel({ store, mac }: Props) {
     );
   };
 
-  useStoreUndoKeys(store, mac);
 
   const activeSentence = (at: number, cards: readonly RewriteCard[]): number | null => {
     if (focus.caret === null || focus.caret.at !== at || focus.caret.offset === null) return null;
