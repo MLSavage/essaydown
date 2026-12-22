@@ -11,6 +11,7 @@ use tauri_plugin_fs::FsExt;
 
 use crate::coach_key::{has_coach_key_with, BackendStatus, CoachKeyState, HasCoachKeyResult, ENV_VAR};
 use crate::export::{self, ExportError, ExportOutcome};
+use crate::title_probe;
 use crate::settings::{read_settings_at, write_settings_at, SettingsError};
 use crate::workspace::{
     self, delete_to_trash_at, read_doc_at, read_sidecar_at, save_image_at, set_sidecar_aside_at,
@@ -221,9 +222,10 @@ pub fn reveal_in_folder(
 /// to reach `pandoc -t <format>` with no check this route itself enforced (the frontend's own
 /// grammar check and `capabilities/default.json`'s `-t` validator — task 4.2's — are a TypeScript
 /// check and a scope that never governs this Rust-side spawn, `shell_scope.rs`'s module comment).
-/// `title` is the frontend's own file-stem fallback, sent only when `contents`' front matter has no
-/// `title` key of its own (DECISIONS #review-4-r0 U1) — an explicitly empty string is rejected the
-/// same way, before any path resolution. `out_path` is then rejected if it would overwrite `path`
+/// The title sent to pandoc follows what pandoc itself reads in `contents` (`title_probe`, task
+/// 6.13); `title` is the frontend's own guess at that (DECISIONS #review-4-r0 U1), used when the
+/// probe gives no answer — an explicitly empty string is rejected the same way, before any path
+/// resolution. Front matter pandoc cannot read is `ExportError::FrontMatter`, and nothing is written. `out_path` is then rejected if it would overwrite `path`
 /// or its sidecar (DECISIONS #review-4-r0 C5).
 #[tauri::command]
 pub async fn export<R: tauri::Runtime>(
@@ -243,7 +245,6 @@ pub async fn export<R: tauri::Runtime>(
     let resolved_path = workspace::resolve_workspace_path(&root, &path, false)?;
     let resolved_out_path = workspace::resolve_workspace_path(&root, &out_path, false)?;
     export::reject_overwriting_source(&resolved_out_path, &resolved_path)?;
-    let resource_dir = export::resource_dir_of(&path);
     // `--pdf-engine=typst` stays the literal bare name (task 4.18, DECISIONS #064; lessons [4.17]):
     // pandoc's typst builder keys its media-placement rule on that exact string, so the fix instead
     // makes the spawned pandoc's own `PATH` resolve the name to the sidecar tauri-plugin-shell
@@ -255,8 +256,17 @@ pub async fn export<R: tauri::Runtime>(
         .to_path_buf();
     let path_env = export::pandoc_path_env(&exe_dir, std::env::var_os("PATH").as_deref())
         .map_err(|e| ExportError::Spawn(e.to_string()))?;
-    let args = export::pandoc_args(&resource_dir, &out_path, &format, title.as_deref());
-    export::run_pandoc(&app, &root, &out_path, &args, &contents, &path_env).await
+    let probe = title_probe::command(&app, &root, &path_env);
+    let request = export::ExportRequest {
+        root: &root,
+        path: &path,
+        out_path: &out_path,
+        format: &format,
+        contents: &contents,
+        title: title.as_deref(),
+        path_env: &path_env,
+    };
+    export::probe_and_export(&app, request, probe, title_probe::PROBE_BOUND).await
 }
 
 /// Reveals `path` in the OS file manager: `open -R` selects the file on macOS, `explorer /select,`
@@ -830,5 +840,141 @@ mod tests {
         let err = expect_export_error(&webview, "a.md", "out.docx", "x.lua");
         assert_eq!(err, serde_json::to_value(ExportError::InvalidFormat("x.lua".to_string())).unwrap());
         assert!(!marker.exists(), "pandoc must never load the Lua writer: export is rejected before any spawn");
+    }
+
+    /// Every file of `root` with its bytes.
+    fn files_of(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| (entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path()).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Counts the `export:progress` lines `run` causes, with their text.
+    fn progress_of(app: &tauri::App<tauri::test::MockRuntime>, run: impl FnOnce()) -> Vec<String> {
+        use tauri::Listener;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let id = app.listen_any(crate::export::EXPORT_PROGRESS, move |event| {
+            sink.lock().unwrap().push(event.payload().to_string());
+        });
+        run();
+        app.unlisten(id);
+        let lines = seen.lock().unwrap().clone();
+        lines
+    }
+
+    /// Runs a validator that is a shell script here and a `.cmd` file on Windows.
+    fn epubcheck(epub: &std::path::Path) {
+        let program = if cfg!(windows) { "epubcheck.cmd" } else { "epubcheck" };
+        let output = std::process::Command::new(program).arg(epub).output().expect("epubcheck must be installed");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && !text.contains("ERROR"), "{epub:?}: {text}");
+    }
+
+    /// Every `dc:title` of an EPUB, as text.
+    fn dc_titles(epub: &std::path::Path) -> Vec<String> {
+        let output = std::process::Command::new("unzip").arg("-p").arg(epub).arg("EPUB/content.opf").output().unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split("<dc:title")
+            .skip(1)
+            .map(|rest| {
+                let (_, text) = rest.split_once('>').unwrap();
+                let (text, _) = text.split_once("</dc:title>").unwrap();
+                text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+            })
+            .collect()
+    }
+
+    /// The rule of task 6.13 on the real pandoc, through the real command: one row per shape pandoc
+    /// gives a title, with the title the frontend sends today beside it. `Real` and the list are
+    /// also run with a title sent that must not be used.
+    #[test]
+    fn an_epub_carries_the_title_pandoc_reads_and_passes_epubcheck() {
+        const STEM: &str = "my.essay";
+        const ROWS: &[(&str, &str, Option<&str>, &[&str])] = &[
+            ("absent", "", Some(STEM), &[STEM]),
+            ("absent-key", "---\nquestion: What?\n---\n\n", Some(STEM), &[STEM]),
+            ("inlines", "---\ntitle: Real\n---\n\n", None, &["Real"]),
+            ("inlines-sent", "---\ntitle: Real\n---\n\n", Some(STEM), &["Real"]),
+            ("literal", "---\ntitle: |\n  Block\n---\n\n", None, &["Block"]),
+            ("folded", "---\ntitle: >\n  Two\n  lines\n---\n\n", None, &["Two lines"]),
+            (
+                "characters",
+                "---\ntitle: |\n  R&D <3 \u{1d4b3}, *not* `a < b`\n\n  second [part](u)\n---\n\n",
+                None,
+                &["R&D <3 \u{1d4b3}, not a < b second part"],
+            ),
+            ("literal-word", "---\ntitle: |\n  true\n---\n\n", None, &["true "]),
+            ("literal-no-text", "---\ntitle: |\n  <br>\n---\n\n", None, &[STEM]),
+            ("empty-literal", "---\ntitle: |\n---\n\n", None, &[STEM]),
+            ("empty-folded", "---\ntitle: >\n---\n\n", None, &[STEM]),
+            ("list", "---\ntitle: [One, Two]\n---\n\n", None, &["One", "Two"]),
+            ("list-sent", "---\ntitle: [One, Two]\n---\n\n", Some(STEM), &["One", "Two"]),
+            ("boolean", "---\ntitle: true\n---\n\n", None, &[STEM]),
+        ];
+        let (_app, webview) = test_app();
+        let root = open_test_workspace_with(&webview, &[]);
+        for (name, front, sent, titles) in ROWS {
+            let contents = format!("{front}# Heading\n\nBody.\n");
+            std::fs::create_dir(root.join(name)).unwrap();
+            let essay = root.join(name).join("my.essay.md");
+            std::fs::write(&essay, &contents).unwrap();
+            let args = serde_json::json!({
+                "path": format!("{name}/my.essay.md"), "outPath": format!("{name}/o.epub"), "format": "epub",
+                "contents": contents, "title": sent,
+            });
+            tauri::test::get_ipc_response(&webview, invoke_request("export", args))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(dc_titles(&root.join(name).join("o.epub")), *titles, "{name}");
+            assert_eq!(std::fs::read(&essay).unwrap(), contents.as_bytes(), "{name}: the essay changed");
+        }
+        // One Java start per row, a few at a time.
+        for rows in ROWS.chunks(4) {
+            std::thread::scope(|scope| {
+                for (name, ..) in rows {
+                    let epub = root.join(name).join("o.epub");
+                    scope.spawn(move || epubcheck(&epub));
+                }
+            });
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Front matter pandoc cannot read, in every preset and one "Other" format: the distinct error
+    /// with pandoc's own line, no new file, an existing output and the essay byte-identical, and
+    /// nothing of the probe's on `export:progress`.
+    #[test]
+    fn unreadable_front_matter_is_its_own_error_in_every_preset_and_writes_nothing() {
+        const BROKEN: &[&str] = &[
+            "---\ntitle: Real\nno colon here\n---\n\nBody.\n",
+            "---\ntitle: - a\n---\n\nBody.\n",
+            "---\ntitle: \"never closed\n---\n\nBody.\n",
+        ];
+        let (app, webview) = test_app();
+        for contents in BROKEN {
+            let root = open_test_workspace_with(&webview, &[("a.md", contents), ("old.out", "an earlier export")]);
+            let before = files_of(&root);
+            for format in ["docx", "html", "pdf", "epub", "odt"] {
+                for out_path in [format!("new.{format}"), "old.out".to_string()] {
+                    let args = serde_json::json!({
+                        "path": "a.md", "outPath": out_path, "format": format, "contents": contents,
+                    });
+                    let lines = progress_of(&app, || {
+                        let error = tauri::test::get_ipc_response(&webview, invoke_request("export", args.clone()))
+                            .expect_err("pandoc cannot read this front matter");
+                        let error = error.as_str().unwrap().to_string();
+                        assert!(error.starts_with("FrontMatter:Error parsing YAML metadata"), "{format}: {error}");
+                    });
+                    assert_eq!(lines, Vec::<String>::new());
+                    assert_eq!(files_of(&root), before, "{format} to {out_path}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

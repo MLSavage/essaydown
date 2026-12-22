@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Root } from "mdast";
 import { parse } from "../../../packages/core/src/parse.js";
 import { outputPathFor } from "../../../packages/export/src/index.js";
-import { clickCentreOf, reloadPage } from "./routes.js";
+import { clickCentreOf, pressModChord, reloadPage } from "./routes.js";
 
 // File -> Export, through the real sidecar and the real dialog (task 4.29, a Phase 4 review fix;
 // DECISIONS #review-4-r0, #064's question answered: the fixture carrying images lives in its own
@@ -233,5 +233,45 @@ describe("File -> Export, all four presets on a document with images (task 4.29)
     assert.equal(dialogStillOpen, false, "the export dialog is still open once the missing-image toast appeared");
     const warning = await browser.execute(() => document.querySelector('[data-testid="export-warning"]')?.textContent ?? null);
     assert.ok(warning?.includes("Could not fetch resource"), `the toast does not read as a missing-resource warning: ${warning}`);
+  });
+
+  it("front matter pandoc cannot read is told in plain words, and nothing is written (task 6.13)", async function () {
+    this.timeout(60000);
+    const folder = mkdtempSync(join(tmpdir(), "essaydown-export-front-matter-"));
+    const essay = "---\ntitle: - a\n---\n\nBody.\n";
+    writeFileSync(join(folder, "broken.md"), essay);
+    await openThroughRestore(folder, "broken.md");
+    const before = readdirSync(folder).sort();
+    await openExportDialog();
+    await clickCentreOf('[data-testid="export-run"]');
+    await browser.waitUntil(
+      () => browser.execute(() => document.querySelector('[data-testid="export-error"]') !== null),
+      { timeout: 30000, interval: 50, timeoutMsg: "the dialog never showed the front-matter message" },
+    );
+    const [message, detail] = await browser.execute(() =>
+      ["export-error", "export-error-detail"].map((id) => document.querySelector(`[data-testid="${id}"]`)?.textContent ?? ""),
+    );
+    for (const words of ["Nothing was exported", "front matter", "top of the essay", "---"]) {
+      assert.ok(message?.includes(words), `the message does not say '${words}': ${message}`);
+    }
+    assert.ok(detail?.startsWith("Error parsing YAML metadata"), `pandoc's own line is not below: ${detail}`);
+    assert.deepEqual(readdirSync(folder).sort(), before);
+    assert.equal(readFileSync(join(folder, "broken.md"), "utf8"), essay);
+
+    // The advice works: the dialog closes, and the source view shows the lines it names.
+    await clickCentreOf('[data-testid="export-cancel"]');
+    await browser.waitUntil(
+      () => browser.execute(() => document.querySelector('[data-testid="export-dialog"]') === null),
+      { timeout: 5000, interval: 50, timeoutMsg: "Cancel did not close the dialog" },
+    );
+    await clickCentreOf(`${EDITOR} p`);
+    await pressModChord("/");
+    await browser.waitUntil(
+      () =>
+        browser.execute(
+          () => document.querySelector('[data-testid="source"] .cm-content')?.textContent?.includes("title: - a") === true,
+        ),
+      { timeout: 5000, interval: 50, timeoutMsg: "the source view never showed the front matter" },
+    );
   });
 });

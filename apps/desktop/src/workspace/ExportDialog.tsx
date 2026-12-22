@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { isValidPandocFormat, outputPathFor } from "@essaydown/export";
-import { exportDocument, type ExportIO } from "./export-sync";
+import { exportDocument, exportProblem, type ExportIO, type ExportProblem } from "./export-sync";
 
 export type ExportDialogProps = {
   io: ExportIO;
@@ -30,7 +30,8 @@ function notSavedMessage(flush: "conflict" | "failed"): string {
  * stderr streamed live as it arrives (`export:progress`, `export.rs`'s own sibling of `fs:changed`),
  * and `reveal_in_folder` on success. A missing-image warning does not fail the export (lesson
  * [4.0]) — it closes this dialog exactly as a clean export does, and is reported to `onWarning`
- * for the caller's own toast.
+ * for the caller's own toast. Front matter pandoc cannot read is told in plain words, with pandoc's
+ * own line below (task 6.13).
  */
 export default function ExportDialog({ io, docPath, onClose, onWarning }: ExportDialogProps) {
   const [preset, setPreset] = useState<Preset>("docx");
@@ -39,7 +40,7 @@ export default function ExportDialog({ io, docPath, onClose, onWarning }: Export
   const [outPath, setOutPath] = useState(() => outputPathFor(docPath, format));
   const [progress, setProgress] = useState<readonly string[]>([]);
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ExportProblem | null>(null);
   const [notSaved, setNotSaved] = useState<string | null>(null);
   const formatValid = isValidPandocFormat(format);
 
@@ -74,7 +75,7 @@ export default function ExportDialog({ io, docPath, onClose, onWarning }: Export
       if (result.outcome.warning !== null) onWarning(result.outcome.warning);
       onClose();
     } catch (exportError) {
-      setError(exportError instanceof Error ? exportError.message : String(exportError));
+      setError(exportProblem(exportError));
     } finally {
       unlisten?.();
       setRunning(false);
@@ -123,7 +124,12 @@ export default function ExportDialog({ io, docPath, onClose, onWarning }: Export
         </label>
         {!formatValid && <p data-testid="export-format-invalid">Not a valid pandoc format.</p>}
         {notSaved !== null && <p data-testid="export-not-saved">{notSaved}</p>}
-        {error !== null && <p data-testid="export-error">{error}</p>}
+        {error !== null && <p data-testid="export-error">{error.message}</p>}
+        {error !== null && error.detail !== null && (
+          <pre className="export-progress" data-testid="export-error-detail">
+            {error.detail}
+          </pre>
+        )}
         {running && (
           <pre className="export-progress" data-testid="export-progress">
             {progress.join("\n")}

@@ -17,6 +17,9 @@
  * `hasPandocReadableTitle` says the front matter carries none — the file's own stem, the same
  * rule `outputPathFor` uses. A `title` key present but empty, blank, YAML-null or an empty flow
  * collection is not a title pandoc will read, so the stem is sent for it too.
+ *
+ * Since task 6.13 the `export` command asks pandoc itself which title it reads, and that answer is
+ * the rule; the `title` sent from here is what it falls back to when pandoc gives no answer.
  */
 
 import { hasPandocReadableTitle, parse, readFrontMatter } from "@essaydown/core";
@@ -35,7 +38,8 @@ export interface ExportArgs {
   readonly format: string;
   readonly contents: string;
   /** Absent exactly when the document's own front matter already has a `title` (DECISIONS
-   * #review-4-r0 U1); present as the document's own file stem otherwise. */
+   * #review-4-r0 U1); present as the document's own file stem otherwise. The command uses it only
+   * when its own title probe gives no answer (task 6.13). */
   readonly title?: string;
 }
 
@@ -49,6 +53,28 @@ export interface ExportIO {
 export type ExportResult =
   | { readonly status: "not-saved"; readonly flush: "conflict" | "failed" }
   | { readonly status: "exported"; readonly outcome: ExportOutcome };
+
+/** `export.rs`'s `ExportError::FrontMatter`, as it is serialised: the prefix, then pandoc's words. */
+const FRONT_MATTER_PREFIX = "FrontMatter:";
+
+/** What the dialog says when an export failed: the message, and a detail to show below it. */
+export interface ExportProblem {
+  readonly message: string;
+  readonly detail: string | null;
+}
+
+export function exportProblem(error: unknown): ExportProblem {
+  const text = error instanceof Error ? error.message : String(error);
+  if (!text.startsWith(FRONT_MATTER_PREFIX)) return { message: text, detail: null };
+  return {
+    message:
+      "Nothing was exported. The problem is in the front matter at the top of the essay: the lines between the " +
+      "two --- lines. They cannot be read. To see them, close this window, click in the essay and press Cmd+/ " +
+      "(Ctrl+/ on Windows and Linux). Most lines there should look like title: My essay, and every quotation mark " +
+      "that is opened must be closed. Correct them, then export again.",
+    detail: text.slice(FRONT_MATTER_PREFIX.length),
+  };
+}
 
 /** The whole File → Export flow (task 4.3's description), independent of the dialog that drives
  * it: flush, read the just-settled bytes, spawn the sidecar, and reveal the output in the OS file

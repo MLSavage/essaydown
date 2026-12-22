@@ -222,10 +222,10 @@ export default defineConfig({
           lines: 23,
         },
         "apps/desktop/src/workspace/ExportDialog.tsx": {
-          statements: 0,
-          branches: 0,
-          functions: 0,
-          lines: 0,
+          statements: 49,
+          branches: 46,
+          functions: 28,
+          lines: 53,
         },
         "apps/desktop/src/workspace/FileTree.tsx": {
           statements: 0,

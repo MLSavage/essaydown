@@ -7,10 +7,13 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_shell::{process::CommandEvent, ShellExt};
 
+use crate::title_probe::{read_title, TitleRead};
 use crate::workspace::WorkspaceError;
 
 /// `fs:changed`'s sibling for export: one event per stderr line pandoc writes, in order.
@@ -33,13 +36,15 @@ pub(crate) struct ExportOutcome {
 
 /// `export`'s failure modes beyond the `WorkspaceRoot` contract: an unresolvable `format`, an
 /// explicitly empty `title`, an `out_path` that would overwrite the source, pandoc could not even
-/// be started, or it exited non-zero.
+/// be started, or it exited non-zero. `FrontMatter` is pandoc refusing the essay's front matter
+/// (its own words inside), found before the export starts, so nothing was written (task 6.13).
 #[derive(Debug)]
 pub(crate) enum ExportError {
     Workspace(WorkspaceError),
     InvalidFormat(String),
     EmptyTitle,
     OutputOverwritesSource,
+    FrontMatter(String),
     Spawn(String),
     Pandoc { code: Option<i32>, stderr: String },
 }
@@ -59,6 +64,7 @@ impl serde::Serialize for ExportError {
             ExportError::InvalidFormat(format) => format!("InvalidFormat:{format}"),
             ExportError::EmptyTitle => "EmptyTitle".to_string(),
             ExportError::OutputOverwritesSource => "OutputOverwritesSource".to_string(),
+            ExportError::FrontMatter(detail) => format!("FrontMatter:{detail}"),
             ExportError::Spawn(message) => format!("Spawn:{message}"),
             ExportError::Pandoc { code, stderr } => format!("Pandoc:{code:?}:{stderr}"),
         };
@@ -158,10 +164,9 @@ pub(crate) fn reject_overwriting_source(out_path: &Path, doc_path: &Path) -> Res
 /// no directory at all. No other preset carries this token.
 ///
 /// `title`, when `Some`, appends two more tokens, `--metadata title=<title>`, mirroring
-/// `buildPandocArgs`'s own optional `title` field (DECISIONS #review-4-r0 U1): the caller passes
-/// `None` exactly when the document's own front-matter already carries a `title` key, so that
-/// document's own title always wins (pandoc's `-M` overrides a yaml `title`, confirmed in the
-/// pinned image) and this function never has to read the document's bytes itself to decide.
+/// `buildPandocArgs`'s own optional `title` field (DECISIONS #review-4-r0 U1). pandoc's `-M`
+/// overrides a yaml `title`, so the caller passes `None` when the document's own title stands
+/// (`title_to_send`).
 pub(crate) fn pandoc_args(resource_dir: &str, out_path: &str, format: &str, title: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "-f".to_string(),
@@ -230,6 +235,57 @@ pub(crate) fn pandoc_path_env(
         entries.extend(std::env::split_paths(inherited));
     }
     std::env::join_paths(entries)
+}
+
+/// The title the export sends, from what pandoc reads in the essay (task 6.13). `sent` is the
+/// frontend's own guess, the rule before the probe; it is used only when the probe gave no answer.
+/// An unreadable front matter is the error here, before anything is written.
+pub(crate) fn title_to_send(read: TitleRead, doc_path: &str, sent: Option<&str>) -> Result<Option<String>, ExportError> {
+    let title = match read {
+        TitleRead::Own => return Ok(None),
+        TitleRead::Unknown => return Ok(sent.map(str::to_string)),
+        TitleRead::FrontMatterUnreadable(detail) => return Err(ExportError::FrontMatter(detail)),
+        TitleRead::Block(text) => text,
+        TitleRead::Absent => match Path::new(doc_path).file_stem() {
+            Some(stem) => stem.to_string_lossy().into_owned(),
+            None => return Ok(sent.map(str::to_string)),
+        },
+    };
+    // pandoc reads these six `-M` values as a boolean, which has no text in an EPUB's contents list;
+    // with a space after it, the word is text.
+    let is_boolean = matches!(title.as_str(), "true" | "True" | "TRUE" | "false" | "False" | "FALSE");
+    Ok(Some(if is_boolean { format!("{title} ") } else { title }))
+}
+
+/// One export, its paths already resolved and checked by the command.
+pub(crate) struct ExportRequest<'a> {
+    pub root: &'a Path,
+    pub path: &'a str,
+    pub out_path: &'a str,
+    pub format: &'a str,
+    pub contents: &'a str,
+    pub title: Option<&'a str>,
+    pub path_env: &'a OsStr,
+}
+
+/// Asks pandoc for the title (`probe`, for at most `bound`), then exports. The probe's output is
+/// read here and goes nowhere else: only `run_pandoc` emits `export:progress`.
+pub(crate) async fn probe_and_export<R: Runtime>(
+    app: &AppHandle<R>,
+    request: ExportRequest<'_>,
+    probe: Option<Command>,
+    bound: Duration,
+) -> Result<ExportOutcome, ExportError> {
+    let contents = request.contents.to_string();
+    let read = match probe {
+        Some(probe) => tauri::async_runtime::spawn_blocking(move || read_title(probe, contents, bound))
+            .await
+            .unwrap_or(TitleRead::Unknown),
+        None => TitleRead::Unknown,
+    };
+    let title = title_to_send(read, request.path, request.title)?;
+    let args = pandoc_args(&resource_dir_of(request.path), request.out_path, request.format, title.as_deref());
+    run_pandoc(app, request.root, request.out_path, &args, request.contents, request.path_env).await
 }
 
 /// Spawns the `pandoc` sidecar at `root` (so every relative argument above resolves against the
@@ -573,6 +629,8 @@ mod tests {
         assert_eq!(empty_title, serde_json::Value::String("EmptyTitle".to_string()));
         let overwrites_source = serde_json::to_value(ExportError::OutputOverwritesSource).unwrap();
         assert_eq!(overwrites_source, serde_json::Value::String("OutputOverwritesSource".to_string()));
+        let front_matter = serde_json::to_value(ExportError::FrontMatter("line 1".to_string())).unwrap();
+        assert_eq!(front_matter, serde_json::Value::String("FrontMatter:line 1".to_string()));
         let spawn = serde_json::to_value(ExportError::Spawn("boom".to_string())).unwrap();
         assert_eq!(spawn, serde_json::Value::String("Spawn:boom".to_string()));
         let pandoc = serde_json::to_value(ExportError::Pandoc { code: Some(1), stderr: "bad".to_string() }).unwrap();
@@ -634,5 +692,174 @@ mod tests {
         let doc = Path::new("/root/a.md");
         let out = Path::new("/root/out/a.docx");
         assert!(reject_overwriting_source(out, doc).is_ok());
+    }
+
+    #[test]
+    fn title_to_send_follows_what_pandoc_reads_and_falls_back_to_the_sent_title() {
+        let send = |read, path, sent| title_to_send(read, path, sent).unwrap();
+        for sent in [None, Some("sent")] {
+            assert_eq!(send(TitleRead::Own, "notes/my.essay.md", sent), None);
+            assert_eq!(send(TitleRead::Absent, "notes/my.essay.md", sent), Some("my.essay".to_string()));
+            assert_eq!(send(TitleRead::Block("A b".to_string()), "a.md", sent), Some("A b".to_string()));
+            assert_eq!(send(TitleRead::Unknown, "a.md", sent), sent.map(str::to_string));
+            assert!(matches!(
+                title_to_send(TitleRead::FrontMatterUnreadable("why".to_string()), "a.md", sent),
+                Err(ExportError::FrontMatter(detail)) if detail == "why"
+            ));
+        }
+    }
+
+    #[test]
+    fn title_to_send_keeps_a_title_that_spells_a_boolean_as_text() {
+        for word in ["true", "True", "TRUE", "false", "False", "FALSE"] {
+            let sent = title_to_send(TitleRead::Block(word.to_string()), "a.md", None).unwrap();
+            assert_eq!(sent, Some(format!("{word} ")));
+        }
+        assert_eq!(title_to_send(TitleRead::Absent, "true.md", None).unwrap(), Some("true ".to_string()));
+        assert_eq!(title_to_send(TitleRead::Block("tRue".to_string()), "a.md", None).unwrap(), Some("tRue".to_string()));
+    }
+
+    /// The injected failures of task 6.13, on the real pandoc: each export still goes ahead with the
+    /// title the frontend sent, on the argv from before the probe existed, and the probe is gone.
+    struct Injected {
+        app: tauri::App<tauri::test::MockRuntime>,
+        root: PathBuf,
+        path_env: OsString,
+    }
+
+    impl Injected {
+        fn new(name: &str) -> Self {
+            let app = crate::configure(tauri::test::mock_builder()).build(crate::context()).unwrap();
+            let root = std::env::temp_dir().join(format!(
+                "essaydown-title-probe-{name}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            let exe = tauri::utils::platform::current_exe().unwrap();
+            let path_env = pandoc_path_env(exe.parent().unwrap(), std::env::var_os("PATH").as_deref()).unwrap();
+            Injected { app, root, path_env }
+        }
+
+        fn pandoc(&self, args: &[&str]) -> Command {
+            let sidecar = self.app.handle().shell().sidecar("pandoc").unwrap();
+            sidecar.args(args).current_dir(&self.root).into()
+        }
+
+        /// Runs the injected probe through the read, the argv and the whole export, for both titles
+        /// the frontend can send.
+        fn still_exports(&self, contents: &str, bound: Duration, probe: impl Fn() -> Command) {
+            for sent in [None, Some("sent-title")] {
+                let read = read_title(probe(), contents.to_string(), bound);
+                assert_eq!(read, TitleRead::Unknown);
+                let title = title_to_send(read, "essay.md", sent).unwrap();
+                let mut before = vec![
+                    "-f", "gfm", "--standalone", "--resource-path=.", "-o", "out.html", "--pdf-engine=typst", "-t",
+                    "html", "--embed-resources",
+                ];
+                if sent.is_some() {
+                    before.extend(["--metadata", "title=sent-title"]);
+                }
+                assert_eq!(pandoc_args(".", "out.html", "html", title.as_deref()), before);
+
+                let request = ExportRequest {
+                    root: &self.root,
+                    path: "essay.md",
+                    out_path: "out.html",
+                    format: "html",
+                    contents,
+                    title: sent,
+                    path_env: &self.path_env,
+                };
+                let app = self.app.handle();
+                tauri::async_runtime::block_on(probe_and_export(app, request, Some(probe()), bound))
+                    .expect("a failed probe must not stop the export");
+                let html = std::fs::read_to_string(self.root.join("out.html")).unwrap();
+                assert_eq!(html.contains("<title>sent-title</title>"), sent.is_some());
+                std::fs::remove_file(self.root.join("out.html")).unwrap();
+            }
+        }
+    }
+
+    impl Drop for Injected {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    const ROOMY: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_probe_that_cannot_start_still_exports() {
+        let injected = Injected::new("start");
+        injected.still_exports("Body\n", ROOMY, || Command::new(injected.root.join("no-such-pandoc")));
+    }
+
+    #[test]
+    fn a_probe_that_fails_for_another_reason_still_exports() {
+        let injected = Injected::new("fails");
+        injected.still_exports("Body\n", ROOMY, || injected.pandoc(&["--no-such-option"]));
+        // pandoc's own parse-error code, 64, but not about front matter.
+        injected.still_exports("Body\n", ROOMY, || injected.pandoc(&["-f", "json", "-t", "json"]));
+    }
+
+    #[test]
+    fn a_probe_whose_output_is_not_json_still_exports() {
+        let injected = Injected::new("html");
+        injected.still_exports("Body\n", ROOMY, || injected.pandoc(&["-f", "gfm", "-t", "html"]));
+    }
+
+    /// A real pandoc that loops for ever and never reads its input, which is larger than a pipe
+    /// holds. It rewrites `beat` while it lives, so a file that has stopped changing is a process
+    /// that is gone; on unix its command line is also looked for by name.
+    #[test]
+    fn a_probe_that_never_ends_is_killed_and_the_export_goes_ahead() {
+        let injected = Injected::new("loops");
+        let marker = format!("beat-{}", injected.root.file_name().unwrap().to_string_lossy());
+        let script = format!(
+            "local n = 0 while true do n = n + 1 local f = io.open('{marker}', 'w') if f then f:write(n) f:close() end end"
+        );
+        let contents = "A line of the essay.\n".repeat(10_000);
+        injected.still_exports(&contents, Duration::from_secs(2), || injected.pandoc(&["lua", "-e", &script]));
+
+        let beat = || std::fs::metadata(injected.root.join(&marker)).expect("the loop never ran").modified().unwrap();
+        let last = beat();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(beat(), last, "the killed probe is still writing");
+        #[cfg(unix)]
+        {
+            let list = std::process::Command::new("ps").args(["-ax", "-o", "command="]).output().unwrap();
+            let list = String::from_utf8_lossy(&list.stdout).into_owned();
+            assert!(!list.is_empty());
+            assert!(!list.contains(&marker), "a pandoc process is left: {list}");
+        }
+    }
+
+    /// A probe that writes to both its outputs, beside an export that warns: the export's line is
+    /// the only one on `export:progress`.
+    #[test]
+    fn the_probes_output_never_reaches_the_progress_events() {
+        use tauri::Listener;
+        let injected = Injected::new("noise");
+        let app = injected.app.handle();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        app.listen_any(EXPORT_PROGRESS, move |event| sink.lock().unwrap().push(event.payload().to_string()));
+        let probe = || injected.pandoc(&["lua", "-e", r#"io.stderr:write("noise\n") print('{"meta":{}}')"#]);
+        assert_eq!(read_title(probe(), String::new(), ROOMY), TitleRead::Absent);
+        let request = ExportRequest {
+            root: &injected.root,
+            path: "essay.md",
+            out_path: "out.html",
+            format: "html",
+            contents: "![alt](missing.png)\n",
+            title: None,
+            path_env: &injected.path_env,
+        };
+        tauri::async_runtime::block_on(probe_and_export(app, request, Some(probe()), ROOMY)).unwrap();
+        let lines = seen.lock().unwrap().clone();
+        assert!(lines.iter().any(|line| line.contains("missing.png")), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("noise") || line.contains("meta")), "{lines:?}");
     }
 }

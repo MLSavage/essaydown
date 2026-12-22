@@ -4,6 +4,7 @@ mod export;
 mod menu;
 mod settings;
 mod shell_scope;
+mod title_probe;
 mod watch;
 mod workspace;
 
