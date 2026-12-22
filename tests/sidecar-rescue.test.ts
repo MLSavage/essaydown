@@ -258,11 +258,15 @@ describe("the dialog's words", () => {
     expect(COPY.endsWith(".essaydown.json")).toBe(false);
   });
 
-  it("a file unread at open and repaired since is one the app holds, when it is damaged again", async () => {
+  // Task 6.20: a repaired file is no longer adopted over what the user added since the open
+  // (tests/sidecar-at-open.test.ts), so the app holds the file only once it has replaced it.
+  it("a file unread at open and replaced since is one the app holds, when it is damaged again", async () => {
     const { pane, refusal } = await refused(DAMAGED, DAMAGED);
     expect(refusal.held).toBe(false);
     ipc.files.set(SIDECAR, GOOD);
-    expect(await pane.sync.flush()).toBe("saved");
+    expect(await pane.sync.flush()).toBe("failed");
+    expect(pane.refusal).toMatchObject({ raw: GOOD, held: false });
+    expect((await pane.sync.replaceSidecar(pane.refusal as SidecarRefusal)).replaced).toBe(true);
     expect(pane.refusal).toBeNull();
     edit(pane, "Alpha. Gamma.\n");
     ipc.files.set(SIDECAR, DAMAGED);
@@ -446,15 +450,6 @@ describe("a sidecar that cannot be read as text", () => {
     expect(pane.errors.at(-1)).toContain(`${SIDECAR} was not saved`);
     expect(pane.errors.at(-1)).toContain(reason);
     expect(ipc.files).toEqual(before);
-  });
-
-  it.each(reasons)("%s at open: the message names the file and the reason", async (error, reason) => {
-    ipc.files.set(DOC, "Alpha.\n");
-    ipc.fail.set("read_sidecar", error);
-    const failure = await loadDocument(DOC).then(String, String);
-    expect(failure).toContain(SIDECAR);
-    expect(failure).toContain(reason);
-    expect(ipc.log).toEqual(["read_doc", "read_sidecar"]);
   });
 });
 

@@ -1,5 +1,5 @@
 import type { Root } from "mdast";
-import { emptySidecar, parseSidecar, refresh, type Sidecar } from "@essaydown/core";
+import { emptySidecar, parseSidecar, refresh, SIDECAR_VERSION, type Sidecar } from "@essaydown/core";
 
 /**
  * Why a sidecar's text cannot be used (task 6.12). `damaged` is text that is not JSON. `unsupported`
@@ -30,6 +30,156 @@ export function readSidecarText(raw: string): SidecarReading {
 /** The sidecar a document opens with: `raw`'s own, or the empty one when there is none to read. */
 export function sidecarAtOpen(raw: string | null): Sidecar {
   return (raw === null ? null : readSidecarText(raw).sidecar) ?? emptySidecar();
+}
+
+/**
+ * Why the app has none of what a sidecar holds, as the user is told it at open (task 6.20). The first
+ * three were read as text and rejected, so the action of task 6.12 stands beside them; for the last
+ * two there is no text to compare or copy, and so no action.
+ */
+export type SidecarUnread =
+  | { readonly kind: "damaged" | "wrong-format" | "newer"; readonly raw: string }
+  | { readonly kind: "no-permission" | "not-text"; readonly raw: null }
+  | { readonly kind: "failed"; readonly raw: null; readonly code: string };
+
+/** What is wrong with a sidecar's text, or null when the app can read it. */
+export function unreadText(raw: string): SidecarUnread | null {
+  const { problem } = readSidecarText(raw);
+  if (problem === null) return null;
+  if (problem === "damaged") return { kind: "damaged", raw };
+  const value: unknown = JSON.parse(raw);
+  const version = typeof value === "object" && value !== null && "version" in value ? value.version : null;
+  const newer = Number.isInteger(version) && (version as number) > SIDECAR_VERSION;
+  return { kind: newer ? "newer" : "wrong-format", raw };
+}
+
+/** What `read_sidecar`'s rejection says about the file; `code` is the serialised `WorkspaceError`. */
+export function unreadError(code: string): SidecarUnread {
+  if (code === "Io:PermissionDenied") return { kind: "no-permission", raw: null };
+  if (code === "Io:InvalidData") return { kind: "not-text", raw: null };
+  return { kind: "failed", raw: null, code };
+}
+
+/** The standing message about a sidecar the app does not hold, and the action beside it, if any. */
+export interface SidecarNotice {
+  readonly message: string;
+  readonly refusal: SidecarRefusal | null;
+}
+
+const MOVE_IT = "or move it out of this folder";
+
+function unreadWords(path: string, unread: SidecarUnread): { what: string; fix: string } {
+  const replace = "Or replace it here; a copy of it is kept.";
+  switch (unread.kind) {
+    case "damaged":
+      return {
+        what: `${path} is damaged, so Essay Down cannot read it.`,
+        fix: `To see them, repair the file or put back an older copy, then open the essay again. ${replace}`,
+      };
+    case "wrong-format":
+      return {
+        what: `${path} does not have the contents Essay Down expects, so Essay Down cannot use it.`,
+        fix: `To see them, correct the file or put back an older copy, then open the essay again. ${replace}`,
+      };
+    case "newer":
+      return {
+        what: `${path} was made by a newer version of Essay Down, and this version cannot read it.`,
+        fix: `To see them, open the essay with the newer Essay Down. ${replace}`,
+      };
+    case "no-permission":
+      return {
+        what: `Essay Down does not have permission to read ${path}.`,
+        fix: "To see them, allow Essay Down to read the file, then open the essay again.",
+      };
+    case "not-text":
+      return {
+        what: `${path} is not a text file (UTF-8), so Essay Down cannot read it.`,
+        fix: "To see them, put back an older copy of the file, then open the essay again.",
+      };
+    case "failed":
+      return {
+        what: `${path} could not be read (${unread.code}).`,
+        fix: "To see them, check the file, then open the essay again.",
+      };
+  }
+}
+
+/** The message at open (task 6.20), and for as long as it stays true. */
+export function openNotice(path: string, unread: SidecarUnread): SidecarNotice {
+  const { what, fix } = unreadWords(path, unread);
+  const message =
+    `${what} The essay is open and is not affected. Any earlier questions, rewrites and notes are in that file ` +
+    `and are not shown. The file was not changed. ${fix}` +
+    (unread.raw === null ? " Until then you can edit the essay, but new questions, rewrites and notes cannot be saved." : "");
+  const refusal: SidecarRefusal | null =
+    unread.raw === null
+      ? null
+      : { path, raw: unread.raw, problem: unread.kind === "damaged" ? "damaged" : "unsupported", held: false, message };
+  return { message, refusal };
+}
+
+/** A save refused because the user added something and the file still gives no text (task 6.20). */
+export function additionsNotice(path: string, unread: SidecarUnread): SidecarNotice {
+  const { what } = unreadWords(path, unread);
+  const allow = unread.kind === "no-permission" ? "allow Essay Down to read the file" : "put back a copy Essay Down can read";
+  return {
+    message:
+      `${what} The questions, rewrites and notes you added since opening the essay are not saved. The essay itself was ` +
+      `saved, and that file was not changed. To save them, ${allow}, ${MOVE_IT}, then edit the essay again. ` +
+      "To leave without them, remove them first.",
+    refusal: null,
+  };
+}
+
+/** The file can be read now, and nothing was added: it is left alone until the essay is reopened. */
+export function readableNotice(path: string): SidecarNotice {
+  return {
+    message:
+      `${path} could not be read when the essay was opened, and can be read now. The file was not changed. ` +
+      "Open the essay again to show the questions, rewrites and notes in it.",
+    refusal: null,
+  };
+}
+
+/**
+ * The file can be read now, and the user added something meanwhile: neither is written over the other
+ * (task 6.20). `unsupported` picks the dialog that does not call the file damaged; `held` is false
+ * because the app never showed what the file holds.
+ */
+export function bothKeptNotice(path: string, raw: string): SidecarNotice {
+  const message =
+    `${path} could not be read when the essay was opened, and can be read now. The questions, rewrites and notes ` +
+    "you added since opening the essay are not saved. The essay itself was saved, and that file was not changed. " +
+    "To keep yours, replace the file; a copy of it is kept. To use the file instead, remove yours, then open the essay again.";
+  return { message, refusal: { path, raw, problem: "unsupported", held: false, message } };
+}
+
+/** Why `rename_file` moved nothing, in plain words where the kind has some. */
+export function renameFailure(path: string, code: string): string {
+  const why =
+    code === "Io:PermissionDenied"
+      ? "Essay Down is not allowed to change its folder"
+      : code === "Io:AlreadyExists"
+        ? "an essay, companion file or image folder with that name already exists"
+        : code === "PathOutsideWorkspace"
+          ? "the essay, its companion file or its image folder is a link to a place outside the open folder"
+          : code;
+  return `${path} could not be renamed: ${why}.`;
+}
+
+/**
+ * Whether `sidecar` holds anything the user added since an essay was opened beside a file the app
+ * could not read (task 6.20). `opened` is the sidecar the essay opened with: it is empty but for the
+ * front matter mirrored into it, so every entry is the user's. A title or topic question the essay's
+ * own front matter holds, or held at open, is in the essay and is no addition.
+ */
+export function hasAdditions(sidecar: Sidecar, opened: Sidecar, root: Root): boolean {
+  const { headings, rewrites, coach, orphans } = sidecar;
+  if (headings.length + rewrites.length + coach.length + orphans.length > 0) return true;
+  const essay = refresh(emptySidecar(), root);
+  return (["title", "topicQuestion"] as const).some(
+    (key) => sidecar[key] !== null && sidecar[key] !== opened[key] && sidecar[key] !== essay[key],
+  );
 }
 
 /**
@@ -170,9 +320,13 @@ export interface SidecarBaseline {
   readonly held: boolean;
 }
 
-export function createSidecarBaseline(initialRaw: string | null, owner: SidecarOwner): SidecarBaseline {
+/**
+ * `unread` is true when the file was there at open and gave no text, which `initialRaw === null`
+ * alone would read as "no file" (task 6.20).
+ */
+export function createSidecarBaseline(initialRaw: string | null, owner: SidecarOwner, unread = false): SidecarBaseline {
   let raw = initialRaw;
-  let held = initialRaw === null || readSidecarText(initialRaw).problem === null;
+  let held = !unread && (initialRaw === null || readSidecarText(initialRaw).problem === null);
   return {
     get held() {
       return held;

@@ -941,6 +941,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn read_sidecar_that_is_not_utf8_is_invalid_data_and_leaves_the_bytes() {
+        let root = scratch_dir();
+        let bytes = [0xff, 0xfe, b'{', 0x00];
+        std::fs::write(root.join("a.essaydown.json"), bytes).unwrap();
+        let err = read_sidecar_at(&root, "a.essaydown.json").unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::InvalidData)));
+        assert_eq!(std::fs::read(root.join("a.essaydown.json")).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_sidecar_without_permission_is_permission_denied_and_keeps_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch_dir();
+        let sidecar = root.join("a.essaydown.json");
+        std::fs::write(&sidecar, "{}").unwrap();
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = read_sidecar_at(&root, "a.essaydown.json").unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+        assert_eq!(std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777, 0o000);
+    }
+
+    /// The Windows twin: read access denied through `icacls`, as `deny_write_access` does for writes.
+    #[cfg(windows)]
+    #[test]
+    fn read_sidecar_without_permission_is_permission_denied() {
+        let root = scratch_dir();
+        let sidecar = root.join("a.essaydown.json");
+        std::fs::write(&sidecar, "{}").unwrap();
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "Everyone".to_string());
+        let status = std::process::Command::new("icacls")
+            .arg(&sidecar)
+            .arg("/deny")
+            .arg(format!("{user}:(RD)"))
+            .status()
+            .expect("failed to run icacls");
+        assert!(status.success(), "icacls /deny failed");
+        let result = read_sidecar_at(&root, "a.essaydown.json");
+        allow_write_access(&sidecar);
+        assert!(matches!(result.unwrap_err(), WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_moves_a_sidecar_nobody_may_read_with_its_bytes_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch_dir();
+        std::fs::write(root.join("a.md"), "x").unwrap();
+        std::fs::write(root.join("a.essaydown.json"), "theirs").unwrap();
+        std::fs::set_permissions(root.join("a.essaydown.json"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        rename_file_at(&root, "a.md", "b.md", None).unwrap();
+        assert!(!root.join("a.essaydown.json").exists());
+        let moved = root.join("b.essaydown.json");
+        assert_eq!(std::fs::metadata(&moved).unwrap().permissions().mode() & 0o777, 0o000);
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "theirs");
+    }
+
     // --- list_tree ---
 
     #[test]

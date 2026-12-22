@@ -23,7 +23,7 @@ import ExportDialog from "./workspace/ExportDialog";
 import type { ExportIO, ExportOutcome } from "./workspace/export-sync";
 import FileTree from "./workspace/FileTree";
 import { basenameOf, dirnameOf, joinRelative, stemOf } from "./workspace/paths";
-import type { SidecarRefusal } from "./workspace/sidecar-sync";
+import { renameFailure, type SidecarNotice, type SidecarRefusal } from "./workspace/sidecar-sync";
 import SidecarRescue from "./workspace/SidecarRescue";
 import { readLastWorkspace, writeLastWorkspace } from "./workspace/storage";
 import { buildTree, type TreeEntry } from "./workspace/tree";
@@ -90,6 +90,18 @@ function App() {
     // The error the pane reported for a refusal goes with it; any other error stays.
     if (next === null) setError((current) => (current === previous ? null : current));
   }, []);
+  // The app does not have what the open document's sidecar holds (task 6.20): said from the open on,
+  // until the file is the app's own.
+  const [unread, setUnread] = useState<SidecarNotice | null>(null);
+  const unreadMessage = useRef<string | null>(null);
+  const showUnread = useCallback((next: SidecarNotice | null): void => {
+    const previous = unreadMessage.current;
+    unreadMessage.current = next?.message ?? null;
+    setUnread(next);
+    // As for a refusal: a save's error that said the same goes when it is no longer true.
+    if (unreadMessage.current !== previous) setError((current) => (current === previous ? null : current));
+  }, []);
+  const offered = refusal ?? unread?.refusal ?? null;
   // What came of that action; the copy's name is only known afterwards.
   const [sidecarNote, setSidecarNote] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -311,13 +323,17 @@ function App() {
       const trimmed = newName.trim();
       if (trimmed === "" || trimmed === basenameOf(oldPath)) return;
       const newPath = joinRelative(dirnameOf(oldPath), trimmed);
+      const move = (rewritten?: string): Promise<void> =>
+        invoke<void>("rename_file", { oldPath, newPath, rewritten }).catch((moveError: unknown) => {
+          throw new Error(renameFailure(oldPath, describeError(moveError)));
+        });
       try {
         const openPane = openPath === oldPath ? pane.current : null;
         if (openPane !== null) {
           // The open document saves, moves and has its image URLs rewritten inside its sync's chain,
           // so no autosave lands between a read of the old path and the write of its rewrite, nor
           // recreates the old name after the move (DECISIONS #review-2-r3, task 3.11).
-          const outcome = await openPane.rename(newPath, () => invoke("rename_file", { oldPath, newPath }));
+          const outcome = await openPane.rename(newPath, () => move());
           setWaiting(outcome.moved ? null : switchWaits(outcome.result));
           if (!outcome.moved) return;
           // The pane reported a failed post-move write itself; it stays on screen.
@@ -326,7 +342,7 @@ function App() {
           // The rewritten bytes are computed before the first move, so a failed read changes nothing.
           const source = await invoke<string>("read_doc", { path: oldPath });
           const next = rewriteAssetUrls(source, stemOf(oldPath), stemOf(newPath));
-          await invoke("rename_file", { oldPath, newPath, rewritten: next === source ? undefined : next });
+          await move(next === source ? undefined : next);
           setError(null);
         }
         await refreshTree();
@@ -401,7 +417,7 @@ function App() {
   const cloudOnlyByPath = new Map(entries.map((e) => [e.path, e.cloudOnly]));
 
   return (
-    <div className="app-shell" data-testid="app-shell" data-mode={mode} data-typewriter={typewriterScroll ? "true" : "false"}>
+    <div className={unread === null ? "app-shell" : "app-shell app-shell-noticed"} data-testid="app-shell" data-mode={mode} data-typewriter={typewriterScroll ? "true" : "false"}>
       <aside className="sidebar" data-testid="sidebar">
         <div className="sidebar-toolbar">
           <button
@@ -475,6 +491,7 @@ function App() {
             onUndoOpen={undoOpen}
             onError={setError}
             onRefused={showRefusal}
+            onUnread={showUnread}
             onStore={setStore}
             mode={mode}
             typewriterScroll={typewriterScroll}
@@ -504,12 +521,19 @@ function App() {
           }}
         />
       )}
-      {(error !== null || waiting !== null || refusal !== null) && (
-        <div className="workspace-error" data-testid="error">
-          {error !== refusal?.message && error}
-          {refusal !== null && openPath !== null && (
-            <SidecarRescue refusal={refusal} docPath={openPath} onReplace={(confirmed) => void replaceSidecar(confirmed)} />
+      {(error !== null || waiting !== null || refusal !== null || unread !== null) && (
+        <div className={unread === null ? "workspace-error" : "workspace-error workspace-error-standing"} data-testid="error">
+          {error !== refusal?.message && error !== unread?.message && error}
+          {offered !== null && openPath !== null && (
+            <SidecarRescue
+              refusal={offered}
+              atOpen={refusal === null}
+              note={refusal === null || unread?.message === refusal.message ? null : unread?.message}
+              docPath={openPath}
+              onReplace={(confirmed) => void replaceSidecar(confirmed)}
+            />
           )}
+          {offered === null && unread !== null && <div data-testid="sidecar-unread">{unread.message}</div>}
           {waiting !== null && <div data-testid="switch-waits">{waiting}</div>}
         </div>
       )}

@@ -385,6 +385,19 @@ button:disabled {
   z-index: 40;
 }
 
+/* A message that stays while the essay is edited (task 6.20): the page ends above it, so it covers
+   neither the end of the essay nor the end of the file list. */
+.workspace-error-standing {
+  box-sizing: border-box;
+  max-height: min(30vh, 11rem);
+  overflow-y: auto;
+}
+
+.app-shell-noticed {
+  box-sizing: border-box;
+  padding-bottom: calc(min(30vh, 11rem) + 24px);
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color: #f6f6f6;
