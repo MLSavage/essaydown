@@ -1,6 +1,8 @@
 # ci.yml (task 0.2) — pnpm lint, pnpm test, cargo test on the three OSes; JDK, poppler-utils,
-# epubcheck and html-validate installed now (pinned from docker/versions.env, unused until later
-# phases) so this one workflow never needs re-touching for those tools. Triggers on push to
+# epubcheck and html-validate installed too (versions from docker/versions.env). epubcheck (which
+# runs on the JDK) checks exported EPUB and html-validate checks exported HTML: in the `test` job
+# through packages/export's integration tests and the "Export validation" step, and in the
+# `e2e-shell` job through export.spec.ts. Triggers on push to
 # ci/** refs only: scripts/gate.sh pushes ci/<task-id>/a<n> at the integrated SHA (CLAUDE.md,
 # docs/RUNNER-SPEC.md §3) — there is no push-to-main or pull_request trigger.
 name: CI

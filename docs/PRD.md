@@ -74,19 +74,19 @@ If steps 1–7 work end to end on all three OSes, v1 is done. Step 8 is wanted b
 ```
 essaydown/
 ├── apps/desktop/               # Tauri 2 app
-│   ├── src-tauri/              # Rust: fs commands, watcher, sidecar spawn, settings, coach proxy
+│   ├── src-tauri/              # Rust: fs commands, watcher, sidecar spawn, settings; coach proxy (planned, Phase 5)
 │   └── src/                    # React shell: layout, modes, file tree, settings UI
 ├── packages/
 │   ├── core/                   # PURE TS, no DOM. mdast model, canonical formatter, hash,
 │   │                           #   block/sentence model, segment fallback, sidecar + anchoring, undo stack
 │   ├── editor/                 # ProseMirror schema + mdast<->PM converters, CodeMirror setup
 │   ├── modes/                  # Outline / Produce / Rewrite / Reorder React components
-│   ├── coach/                  # OpenAI-compatible client, prompt templates, question filter
+│   ├── coach/                  # OpenAI-compatible client, prompt templates, question filter (planned, Phase 5; a stub today)
 │   └── export/                 # Pandoc/Typst argument builders (TS) — spawning is in src-tauri
 ├── fixtures/markdown/          # Round-trip corpus + index.json + expected/ goldens
 ├── e2e/                        # web/ (Playwright, Phases 0–1) and shell/ (WebdriverIO, Phases 2–6)
 ├── docs/
-│   ├── PRD.md, DECISIONS.md, MARKDOWN-STYLE.md, PLATFORM-NOTES.md
+│   ├── PRD.md, DECISIONS.md, MARKDOWN-STYLE.md, PLATFORM-NOTES.md (planned, Phase 6)
 │   ├── progress.md             # GENERATED summary (Current state + last 5 journal entries); written only by ralph.sh (§10.3)
 │   ├── progress/journal-main.md # append-only journal (implementation is sequential; §10.3)
 │   ├── lessons.md              # append-only gotchas/decisions, merge=union; promoted to CLAUDE.md rules (§10.3)
@@ -95,11 +95,11 @@ essaydown/
 ├── ralph/                      # PROMPT.md per phase, tasks.json, generate-tasks.mjs, validate-tasks.mjs, ralph.sh, stop-check.sh
 ├── .evidence/                  # host-owned, gitignored, mounted as /logs everywhere: tasks/, ci/, reviews/ (§10.2)
 ├── docker/                     # Dockerfile, compose.yml, entrypoints: claude-task, claude-review, codex-review, grok-review
-├── scripts/                    # fetch-sidecars.ts, coach-eval.ts, validate-tasks.ts (promote-lessons is a manual step, RUNNER-SPEC §5.5)
+├── scripts/                    # fetch-sidecars.ts, assemble-sidecars.ts, sidecars.lock.json, check, check.mjs, check-deps.mjs, gate.sh, fetch-ci-logs.sh, launchd/, coach-eval.ts (planned, Phase 5)
 ├── CLAUDE.md                   # project rules for Claude Code (generated from BUILD-DEFAULTS + project specifics)
 ├── AGENTS.md                   # same rules for Codex (kept in sync by a test)
 ├── .gitattributes              # docs/lessons.md merge=union (only this file)
-└── .github/workflows/          # ci.yml (test), release.yml (matrix build)
+└── .github/workflows/          # ci.yml (test), release.yml (matrix build; planned, Phase 6), release-candidate.yml (planned, Phase 6)
 ```
 
 Streams: `core` → `editor` → `shell` → `ui/modes` → `export` → `packaging` (v0.1.0 tagged at `6.close`) → `coach` + retrospective (v0.2.0 tagged at `5.close`). Publishing each tag is a manual procedure outside the runner (`docs/PUBLISH.md`), so the graph forks at `6.close`: Phase 5 starts there whether or not v0.1.0 has been published yet. `core` is Step 0 for everything.

@@ -14,12 +14,12 @@ import { applyAddVariant, applyUseVariant } from "../../../packages/core/src/rew
 import { applyReorderSentences, emptySidecar, type DocumentState } from "../../../packages/core/src/sidecar.js";
 import { caretAtText, clickCentreOf, dragBetween, editableTextOf, pressModChord, reloadPage, typeText } from "./routes.js";
 
-// Task 3.6, PRD §3 steps 1-6, encoded once for every later gate to reuse: a fresh temp folder, a
-// fresh Untitled file (no pre-seeded fixture), Outline's 3 questions, Produce's 2 paragraphs under
-// each, Rewrite's one sentence, Reorder's two sentences, then toggle to source and back. The final
-// Markdown is asserted against expected/one-workflow.md, which packages/core/test/
-// one-workflow-golden.test.ts pins from the same core operations this spec drives through the UI
-// (steps 7-8 are later tasks' own: 4.4 adds export, 5.2 the coach).
+// Tasks 3.6, 3.20 and 4.4, PRD §3 steps 1-7, encoded once for every later gate to reuse: a fresh
+// temp folder, a fresh Untitled file (no pre-seeded fixture), Outline's 3 questions, Produce's 2
+// paragraphs under each, Rewrite's one sentence, Reorder's two sentences, toggle to source and back,
+// then Export to PDF. The final Markdown is asserted against expected/one-workflow.md, which
+// packages/core/test/one-workflow-golden.test.ts pins from the same core operations this spec drives
+// through the UI (step 8, the coach, is task 5.2's).
 //
 // Every piece of text typed here is checked below (CHECK_NO_DOUBLE_LETTERS) to have no two
 // identical characters in a row, because WebKitWebDriver (this container's external driver, the
@@ -257,7 +257,7 @@ async function createNewFile(): Promise<void> {
   );
 }
 
-describe("the one workflow (task 3.6, PRD §3 steps 1-6)", () => {
+describe("the one workflow (tasks 3.6, 3.20 and 4.4, PRD §3 steps 1-7)", () => {
   let workspace: string;
   let doc: string;
 
