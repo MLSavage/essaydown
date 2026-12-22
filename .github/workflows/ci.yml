@@ -174,9 +174,12 @@ jobs:
         shell: bash
         run: pnpm test 2>&1 | tee test.log
 
-      # Proves the sidecar pair just put on PATH against the real fixture with this package's own
-      # argument shape (task 4.16; DECISIONS #063 a1 (4)/4.verify's `artifactNames`), read by
-      # pinned external readers only (CLAUDE.md), never a full office-suite reader. `if:
+      # Exports the real fixture with the app's own code and the bundled sidecars (task 4.16;
+      # DECISIONS #063 a1 (4)/4.verify's `artifactNames`), read by pinned external readers only
+      # (CLAUDE.md), never a full office-suite reader. No export option is written here (task 6.19,
+      # DECISIONS #074): an ignored test in apps/desktop/src-tauri/src/export.rs takes the title and
+      # the options from the shipped functions, writes the four files and records the options it
+      # used in argv.json. A name that matches no test also exits 0, so the count is checked. `if:
       # !cancelled()` (not `always()`, which would also run after a cancellation): this step is
       # its own proof of the sidecar pair and 4.verify's artifact, independent of the unit suite —
       # a recorded Windows `Test` failure (DECISIONS #047) still yields the three-OS artifact,
@@ -191,15 +194,10 @@ jobs:
           exec 2> >(tee "$dir/commands.txt" >&2)
           tee_pid=$!
           set -x
-          cd fixtures/markdown
-          # essay-fixture.md has no front-matter title, so the product's own rule (DECISIONS
-          # #review-4-r0 U1: the file stem, read from the document's own name, never hand-typed)
-          # applies here too.
-          stem="$(basename essay-fixture.md .md)"
-          pandoc -f gfm --standalone --resource-path=. -o "$dir/essay-fixture.docx" --pdf-engine=typst -t docx < essay-fixture.md
-          pandoc -f gfm --standalone --resource-path=. -o "$dir/essay-fixture.pdf" --pdf-engine=typst -t pdf < essay-fixture.md
-          pandoc -f gfm --standalone --resource-path=. -o "$dir/essay-fixture.html" --pdf-engine=typst -t html --metadata lang=en < essay-fixture.md
-          pandoc -f gfm --standalone --resource-path=. -o "$dir/essay-fixture.epub" --pdf-engine=typst -t epub --metadata title="$stem" --metadata lang=en < essay-fixture.md
+          ESSAYDOWN_EXPORT_VALIDATION_DIR="$dir" cargo test -p desktop --lib -- --ignored --exact \
+            export::tests::export_validation_writes_the_four_formats_and_their_argv \
+            > "$dir/export-test.txt" 2>&1 || { cat "$dir/export-test.txt"; exit 1; }
+          grep -F "test result: ok. 1 passed" "$dir/export-test.txt"
           {
             command -v pandoc typst epubcheck html-validate pdfimages
             pandoc --version | head -1

@@ -31,6 +31,13 @@ const FIXTURE_DOC = "essay-fixture.md";
  * finding), so it is kept as one named test-only exception rather than sprinkled per leg. */
 const LANG_EXCEPTION = ["--metadata", "lang=en"] as const;
 
+it("LANG_EXCEPTION is the one export.rs's validation test adds (task 6.19)", () => {
+  const table = JSON.parse(
+    readFileSync(new URL("../../../fixtures/export/pandoc-argv.json", import.meta.url), "utf8"),
+  ) as { langException: string[] };
+  expect(LANG_EXCEPTION).toEqual(table.langException);
+});
+
 interface IndexEntry {
   sectionCount: number;
 }

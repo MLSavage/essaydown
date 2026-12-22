@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   buildPandocArgs,
@@ -66,6 +67,20 @@ describe("buildPandocArgs", () => {
       "-t",
       "docx",
     ]);
+  });
+
+  // The Rust copy, export.rs's `pandoc_args`, is held to the same table (task 6.19).
+  it("builds the argv of the table shared with Rust, for each format without and with a title", () => {
+    const { resourceDir, cases } = JSON.parse(
+      readFileSync(new URL("../../../fixtures/export/pandoc-argv.json", import.meta.url), "utf8"),
+    ) as { resourceDir: string; cases: { format: string; title: string | null; argv: string[] }[] };
+    for (const { format, title, argv } of cases) {
+      const target = { resourceDir, outPath: `notes/essay.${format}`, format };
+      expect(buildPandocArgs(title === null ? target : { ...target, title })).toEqual(argv);
+    }
+    expect(cases.map(({ format, title }) => `${format} ${title !== null}`).sort()).toEqual(
+      ["docx", "epub", "html", "pdf"].flatMap((format) => [`${format} false`, `${format} true`]),
+    );
   });
 
   it("rejects an invalid format before returning any arguments", () => {

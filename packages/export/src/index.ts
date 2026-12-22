@@ -2,7 +2,8 @@
  * Pandoc argument builders (PRD §4 `packages/export` row: "spawning is in src-tauri"). Pure
  * functions only — no DOM, no module-level config, no process spawning here; `apps/desktop/src-
  * tauri/src/export.rs` mirrors this exact argument shape in Rust, since the two cannot share code
- * across the language boundary.
+ * across the language boundary; fixtures/export/pandoc-argv.json holds the argv the tests of both
+ * assert.
  */
 
 /** Pandoc writer names this package accepts: one lowercase letter, then lowercase letters/digits/

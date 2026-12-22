@@ -3,7 +3,7 @@
 //! streams stderr to the frontend as it arrives (`export_process.rs` owns the process). `packages/export/src/index.ts` is the argument
 //! builders' own home (PRD §4's package comment: "spawning is in src-tauri"); this module mirrors
 //! that package's `buildPandocArgs` shape in Rust, since the two cannot share code across the
-//! language boundary — a change to one's argument order must be read against the other's.
+//! language boundary — fixtures/export/pandoc-argv.json holds the argv the tests of both assert.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufReader, Write};
@@ -794,6 +794,92 @@ mod tests {
         }
         assert_eq!(title_to_send(TitleRead::Absent, "true.md", None).unwrap(), Some("true ".to_string()));
         assert_eq!(title_to_send(TitleRead::Block("tRue".to_string()), "a.md", None).unwrap(), Some("tRue".to_string()));
+    }
+
+    /// `lang` is not product (DECISIONS #065): the exports CI validates carry it so that no result
+    /// depends on the runner's locale. packages/export's integration test names the same tokens.
+    const LANG_EXCEPTION: [&str; 2] = ["--metadata", "lang=en"];
+
+    /// The argv `packages/export`'s `buildPandocArgs` is held to as well, so neither copy of the
+    /// options changes alone (task 6.19).
+    #[test]
+    fn pandoc_args_and_the_lang_exception_match_the_table_shared_with_typescript() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../fixtures/export/pandoc-argv.json")).unwrap();
+        assert_eq!(table["langException"], serde_json::json!(LANG_EXCEPTION));
+        let mut seen = std::collections::BTreeSet::new();
+        for case in table["cases"].as_array().unwrap() {
+            let (format, title) = (case["format"].as_str().unwrap(), case["title"].as_str());
+            let args = pandoc_args(table["resourceDir"].as_str().unwrap(), &format!("notes/essay.{format}"), format, title);
+            assert_eq!(serde_json::json!(args), case["argv"], "{format}, {title:?}");
+            seen.insert((format, title.is_some()));
+        }
+        let all = ["docx", "epub", "html", "pdf"].into_iter().flat_map(|format| [(format, false), (format, true)]);
+        assert_eq!(seen, all.collect());
+    }
+
+    fn copy_folder(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_folder(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// ci.yml's "Export validation" step starts this test by name, then gives the four files to its
+    /// external readers (task 6.19). The title and the argv come from the app's own functions;
+    /// `LANG_EXCEPTION` is the one addition, made here. `argv.json` records what each export ran.
+    #[test]
+    #[ignore = "ci.yml's Export validation step runs it; needs ESSAYDOWN_EXPORT_VALIDATION_DIR"]
+    fn export_validation_writes_the_four_formats_and_their_argv() {
+        let folder = std::env::var_os("ESSAYDOWN_EXPORT_VALIDATION_DIR").expect("ESSAYDOWN_EXPORT_VALIDATION_DIR is not set");
+        let folder = PathBuf::from(folder);
+        let Injected { app, root, path_env } = &Injected::new("validation");
+        copy_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/markdown"), root);
+        let contents = std::fs::read_to_string(root.join("essay-fixture.md")).unwrap();
+
+        let probe = crate::title_probe::command(app.handle(), root, path_env).unwrap();
+        let read = read_title(probe, contents.clone(), ROOMY);
+        assert_ne!(read, TitleRead::Unknown, "the title probe gave no answer");
+        let title = title_to_send(read, "essay-fixture.md", None).unwrap();
+
+        let temp = std::env::temp_dir();
+        let exports = [
+            ("docx", "essay-fixture.docx"),
+            ("pdf", "essay-fixture.pdf"),
+            ("html", "essay-fixture.html"),
+            ("epub", "essay-fixture.epub"),
+        ]
+        .map(|(format, out_path)| {
+            let request = ExportRequest {
+                root,
+                path: "essay-fixture.md",
+                out_path,
+                format,
+                contents: &contents,
+                title: None,
+                path_env,
+                temp: &temp,
+            };
+            let (mut args, working) = route_of(&request, title.as_deref());
+            if matches!(format, "html" | "epub") {
+                args.extend(LANG_EXCEPTION.map(str::to_string));
+            }
+            (format, out_path, args, working)
+        });
+        let argv: serde_json::Map<_, _> =
+            exports.iter().map(|(format, _, args, _)| (format.to_string(), serde_json::json!(args))).collect();
+        std::fs::write(folder.join("argv.json"), serde_json::to_string_pretty(&argv).unwrap()).unwrap();
+
+        for (format, out_path, args, working) in &exports {
+            let run = run_pandoc(app.handle(), root, out_path, args, &contents, path_env, *working);
+            assert_eq!(tauri::async_runtime::block_on(run).unwrap().warning, None, "{format}");
+            std::fs::copy(root.join(out_path), folder.join(out_path)).unwrap();
+        }
     }
 
     /// The injected failures of task 6.13, on the real pandoc: each export still goes ahead with the
