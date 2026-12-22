@@ -341,32 +341,74 @@ describe("the `|` URL typed into every table cell of every fixture holding a tab
   const withTables = names.filter((name) =>
     ((index[name] as { nodeTypes: string[] }).nodeTypes ?? []).includes("table"),
   );
-  let exercised = 0;
 
-  it.each(withTables)("%s: every cell typed, the bytes keep every row's width, hold one literal per cell, are a fixed point and map every node", (name) => {
-    const editor = mdastToPM(parse(readFileSync(`${FIXTURES}/${name}`, "utf8")));
-    const widths = rowWidths(parse(readFileSync(`${FIXTURES}/${name}`, "utf8")));
+  /** The fixture with the URL typed into every cell in one transaction, and what the editor writes for it. */
+  function everyCellTyped(name: string): { source: string; cells: number; root: Root; bytes: string } {
+    const source = readFileSync(`${FIXTURES}/${name}`, "utf8");
+    const editor = mdastToPM(parse(source));
     const ends = cellEnds(editor.doc);
     let tr = EditorState.create({ doc: editor.doc }).tr;
     for (const pos of [...ends].reverse()) {
       const empty = editor.doc.resolve(pos).parent.content.size === 0;
       tr = tr.insert(pos, schema.text(empty ? PIPE_URL : ` ${PIPE_URL}`));
     }
-    const { root, bytes } = written(tr.doc, editor.frontMatter);
-    expect(rowWidths(parse(bytes)), `${name}: every row keeps its width`).toEqual(widths);
-    expect(literalsOf(parse(bytes), PIPE_URL), `${name}: one literal per cell`).toBe(ends.length);
-    expect(format(parse(bytes)), `${name}: parse∘format fixed point`).toBe(bytes);
-    expect(reloaded(bytes), `${name}: the editor's own trip`).toBe(bytes);
-    expect(reloaded(reloaded(bytes)), `${name}: the third save`).toBe(bytes);
-    const mapped = formatWithMap(root);
-    expect(mapped.text, `${name}: the map is of the copied bytes`).toBe(bytes);
-    expect(mapped.map.unresolved, `${name}: nothing unresolved`).toEqual([]);
-    exercised += 1;
-  });
+    return { source, cells: ends.length, ...written(tr.doc, editor.frontMatter) };
+  }
 
-  it("every fixture index.json lists with a table was typed into", () => {
+  // One test per assertion and fixture (task 6.8): the whole body in one test outran the default
+  // budget on Windows. Each test types its own document and asserts on the whole of it.
+  const CHECKS: [string, (typed: ReturnType<typeof everyCellTyped>, name: string) => void][] = [
+    [
+      "the bytes keep every row's width",
+      ({ source, bytes }, name) => {
+        expect(rowWidths(parse(bytes)), `${name}: every row keeps its width`).toEqual(rowWidths(parse(source)));
+      },
+    ],
+    [
+      "the bytes hold one literal per cell",
+      ({ cells, bytes }, name) => {
+        expect(literalsOf(parse(bytes), PIPE_URL), `${name}: one literal per cell`).toBe(cells);
+      },
+    ],
+    [
+      "the bytes are a parse∘format fixed point",
+      ({ bytes }, name) => {
+        expect(format(parse(bytes)), `${name}: parse∘format fixed point`).toBe(bytes);
+      },
+    ],
+    [
+      "the bytes survive the editor's own trip",
+      ({ bytes }, name) => {
+        expect(reloaded(bytes), `${name}: the editor's own trip`).toBe(bytes);
+      },
+    ],
+    [
+      "the third save writes the same bytes",
+      ({ bytes }, name) => {
+        expect(reloaded(reloaded(bytes)), `${name}: the third save`).toBe(bytes);
+      },
+    ],
+    [
+      "the map is of the bytes and places every node",
+      ({ root, bytes }, name) => {
+        const mapped = formatWithMap(root);
+        expect(mapped.text, `${name}: the map is of the copied bytes`).toBe(bytes);
+        expect(mapped.map.unresolved, `${name}: nothing unresolved`).toEqual([]);
+      },
+    ],
+  ];
+  const exercised = CHECKS.map(() => 0);
+
+  for (const [k, [title, check]] of CHECKS.entries()) {
+    it.each(withTables)(`%s: every cell typed, ${title}`, (name) => {
+      check(everyCellTyped(name), name);
+      exercised[k] += 1;
+    });
+  }
+
+  it("every fixture index.json lists with a table was typed into, by every check", () => {
     expect(withTables.length).toBeGreaterThan(0);
-    expect(exercised).toBe(withTables.length);
+    expect(exercised).toEqual(CHECKS.map(() => withTables.length));
   });
 });
 
