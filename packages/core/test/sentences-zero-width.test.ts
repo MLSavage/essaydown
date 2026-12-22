@@ -214,35 +214,48 @@ describe("corpus-wide identity invariant over fixtures/markdown/index.json", () 
     sentences: number;
   }
 
-  /** Runs both no-op operations over every top-level paragraph of one fixture. */
-  function checkFixture(name: string): { paragraphs: number; sentences: number } {
+  /** One fixture: its canonical document, that document's bytes, and its top-level paragraphs. */
+  function load(name: string) {
     const stem = name.replace(/\.md$/u, "");
     const canonical = readFileSync(`${FIXTURES}/${stem}.canonical.md`, "utf8");
     const root = parse(canonical);
-    const before = format(root);
     const paragraphs = blocksOf(root).filter(
       (block) => block.path.length === 1 && block.node.type === "paragraph",
     );
-    let sentenceCount = 0;
+    return { root, before: format(root), paragraphs };
+  }
 
-    for (const block of paragraphs) {
-      const paragraph = block.node as Paragraph;
-      const sentences = sentencesOf(paragraph, { blockId: block.contentId });
-      sentenceCount += sentences.length;
+  /** Runs both no-op operations over one top-level paragraph; returns its sentence count. */
+  function checkParagraph(
+    root: Root,
+    before: string,
+    block: ReturnType<typeof blocksOf>[number],
+  ): number {
+    const paragraph = block.node as Paragraph;
+    const sentences = sentencesOf(paragraph, { blockId: block.contentId });
 
-      const identity = sentences.map((sentence) => sentence.index);
-      expect(format(reorderSentences(root, block.contentId, identity))).toBe(before);
+    const identity = sentences.map((sentence) => sentence.index);
+    expect(format(reorderSentences(root, block.contentId, identity))).toBe(before);
 
-      for (const sentence of sentences) {
-        const markdown = sentenceMarkdown(paragraph, sentence.index);
-        expect(format(replaceSentence(root, block.contentId, sentence.index, markdown))).toBe(
-          before,
-        );
-      }
+    for (const sentence of sentences) {
+      const markdown = sentenceMarkdown(paragraph, sentence.index);
+      expect(format(replaceSentence(root, block.contentId, sentence.index, markdown))).toBe(before);
     }
 
+    return sentences.length;
+  }
+
+  /** {@link checkParagraph} over every top-level paragraph of one fixture. */
+  function checkFixture(name: string): { paragraphs: number; sentences: number } {
+    const { root, before, paragraphs } = load(name);
+    let sentenceCount = 0;
+    for (const block of paragraphs) sentenceCount += checkParagraph(root, before, block);
     return { paragraphs: paragraphs.length, sentences: sentenceCount };
   }
+
+  // How many (fixture, paragraph) tests the describe.each below generates. Collection fills it
+  // before any test runs, so the totals test reads it whole whatever the test order.
+  let pairs = 0;
 
   it("runs over every fixture the index lists, and over a corpus that is not empty", () => {
     const totals = names.reduce<Counts>(
@@ -262,17 +275,37 @@ describe("corpus-wide identity invariant over fixtures/markdown/index.json", () 
     expect(totals.fixtures).toBeGreaterThan(0);
     expect(totals.paragraphs).toBeGreaterThan(0);
     expect(totals.sentences).toBeGreaterThan(totals.paragraphs);
+    // The per-paragraph tests below leave no paragraph of this sweep out.
+    expect(pairs).toBe(totals.paragraphs);
     // Every top-level paragraph of every fixture, twice per sentence: rewrite.test.ts's form (30_000).
   }, 30_000);
 
-  it.each(names)(
-    "%s: an identity reorder and a self-replacement leave every top-level paragraph byte-identical",
-    (name) => {
-      const { paragraphs, sentences } = checkFixture(name);
-      expect(paragraphs).toBeGreaterThanOrEqual(0);
-      expect(sentences).toBeGreaterThanOrEqual(0);
-    },
-  );
+  // One test per (fixture, paragraph), so no test's time grows with the length of its fixture.
+  describe.each(names)("%s", (name) => {
+    const { root, before, paragraphs } = load(name);
+
+    // Vitest fails an empty suite, so a fixture with nothing to sweep says so in a test.
+    if (paragraphs.length === 0) {
+      it("has no top-level paragraph", () => {
+        expect(paragraphs).toEqual([]);
+      });
+      return;
+    }
+
+    const rows = paragraphs.map((block, at) => ({
+      block,
+      ordinal: at + 1,
+      total: paragraphs.length,
+    }));
+    pairs += rows.length;
+
+    it.each(rows)(
+      "paragraph $ordinal of $total: an identity reorder and every self-replacement are byte-identical",
+      ({ block }) => {
+        checkParagraph(root, before, block);
+      },
+    );
+  });
 });
 
 describe("sentenceMarkdown", () => {
