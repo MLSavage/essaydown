@@ -7,6 +7,9 @@ import {
   topicQuestionEditable,
 } from "@essaydown/core";
 import type { DocumentStore } from "@essaydown/editor";
+import { SECTION, onItems, pickItem } from "../modes/items";
+import { useActions } from "../modes/use-actions";
+import { useRows } from "../modes/use-rows";
 import QuestionField from "./QuestionField";
 import { useDocumentState } from "./outline-view";
 
@@ -24,12 +27,22 @@ interface Props {
  *
  * The questions live in the sidecar, not in the headings (DECISIONS #002-outline-feel): a heading
  * can be renamed in the editor and its question stays.
+ *
+ * A question goes to the section its field is beside, found again in the settled document
+ * (`modes/items.ts`). A field settles the source view's pending burst when it takes focus, so no
+ * commit replaces the rows under a half-typed question.
  */
 export default function OutlinePanel({ store }: Props) {
   const document = useDocumentState(store);
   const items = useMemo(() => outlineOf(document), [document]);
   const editable = topicQuestionEditable(document.root);
   const [draft, setDraft] = useState("");
+  const rows = useRows(
+    items.map((item) => ({ key: item.text, place: String(item.index) })),
+    (text) => !items.some((item) => item.text === text),
+  );
+  const { error, run } = useActions(store);
+  const settle = (): void => store.getState().settle();
 
   const addQuestion = (): void => {
     const text = draft.trim();
@@ -40,6 +53,11 @@ export default function OutlinePanel({ store }: Props) {
 
   return (
     <section className="outline-panel" data-testid="outline-panel" aria-label="Outline">
+      {error !== null && (
+        <p className="outline-error" role="alert" data-testid="outline-error">
+          {error}
+        </p>
+      )}
       <label className="outline-topic">
         <span className="outline-topic-label">Topic question</span>
         <QuestionField
@@ -48,6 +66,7 @@ export default function OutlinePanel({ store }: Props) {
           placeholder="What is this essay asking?"
           value={document.sidecar.topicQuestion ?? ""}
           readOnly={!editable}
+          onFocus={settle}
           onCommit={(value) => store.getState().dispatch((state) => applySetTopicQuestion(state, value))}
         />
       </label>
@@ -59,7 +78,7 @@ export default function OutlinePanel({ store }: Props) {
       <ol className="outline-questions">
         {items.map((item) => (
           <li
-            key={item.index}
+            key={rows[item.index].id}
             className="outline-section"
             data-testid="outline-section"
             data-index={item.index}
@@ -75,7 +94,10 @@ export default function OutlinePanel({ store }: Props) {
               label={`Question for ${item.text}`}
               placeholder="Question…"
               value={item.question}
-              onCommit={(value) => store.getState().dispatch((state) => applySetQuestion(state, item.index, value))}
+              onFocus={settle}
+              onCommit={(value) =>
+                run(onItems([pickItem(SECTION, document, item.index)], (state, at) => applySetQuestion(state, at, value)))
+              }
             />
           </li>
         ))}

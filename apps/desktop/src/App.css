@@ -566,6 +566,7 @@ button:disabled {
   font-weight: 600;
 }
 
+.outline-error,
 .rewrite-error {
   margin: 8px;
   color: #a00;

@@ -419,14 +419,37 @@ export async function pressModChord(key: string): Promise<void> {
  * synthetic mouse events, which raise no pointer events at all, so the route dispatches the
  * PointerEvents the sensor listens for — `pointerdown` on the element under `from`, then
  * `pointermove`s and a `pointerup` on that same element (bubbling to the document listeners the
- * sensor adds) — one execute per step, so React renders between them. */
-export async function dragBetween(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
-  const steps = [
-    { x: from.x + 6, y: from.y + 6 },
-    { x: Math.round((from.x + to.x) / 2), y: Math.round((from.y + to.y) / 2) },
-    { x: to.x, y: to.y - 2 },
-    to,
+ * sensor adds) — one execute per step, so React renders between them.
+ *
+ * `held` (task 6.10) runs with the button down once the drag has begun, and answers with the point to
+ * drop at: what happens there may have moved the row the drag is for. */
+export async function dragBetween(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  held?: () => Promise<{ x: number; y: number }>,
+): Promise<void> {
+  const begin = { x: from.x + 6, y: from.y + 6 };
+  const towards = (end: { x: number; y: number }): { x: number; y: number }[] => [
+    { x: Math.round((from.x + end.x) / 2), y: Math.round((from.y + end.y) / 2) },
+    { x: end.x, y: end.y - 2 },
+    end,
   ];
+  if (!embedded && held !== undefined) {
+    // `perform(true)` leaves the button down between the two chains.
+    await browser
+      .action("pointer", { parameters: { pointerType: "mouse" } })
+      .move({ x: from.x, y: from.y, origin: "viewport" })
+      .down({ button: 0 })
+      .pause(80)
+      .move({ x: begin.x, y: begin.y, origin: "viewport" })
+      .pause(80)
+      .perform(true);
+    let chain = browser.action("pointer", { parameters: { pointerType: "mouse" } });
+    for (const step of towards(await held())) chain = chain.move({ x: step.x, y: step.y, origin: "viewport" }).pause(80);
+    await chain.up({ button: 0 }).perform();
+    return;
+  }
+  const steps = [begin, ...towards(to)];
   if (!embedded) {
     let chain = browser
       .action("pointer", { parameters: { pointerType: "mouse" } })
@@ -467,10 +490,13 @@ export async function dragBetween(from: { x: number; y: number }, to: { x: numbe
       from.y,
     );
   assert.ok(await fire("pointerdown", from.x, from.y), `nothing under the drag start ${from.x},${from.y}`);
-  for (const step of steps) {
+  await browser.pause(80);
+  await fire("pointermove", begin.x, begin.y);
+  const end = held === undefined ? to : await held();
+  for (const step of towards(end)) {
     await browser.pause(80);
     await fire("pointermove", step.x, step.y);
   }
   await browser.pause(80);
-  await fire("pointerup", to.x, to.y);
+  await fire("pointerup", end.x, end.y);
 }

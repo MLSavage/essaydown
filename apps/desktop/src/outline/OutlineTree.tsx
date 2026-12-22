@@ -10,18 +10,22 @@ import {
   useSensors,
   type DragEndEvent,
   type DragMoveEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
-import { applyOutlineDrop, outlineDrop, outlineOf, type OutlineItem } from "@essaydown/core";
+import { applyOutlineDrop, outlineDrop, outlineOf, type DocumentState, type OutlineItem } from "@essaydown/core";
 import type { DocumentStore } from "@essaydown/editor";
-import { isNestDrag, sectionId, sectionOfId, useDocumentState } from "./outline-view";
+import { ItemMovedError, SECTION, findItem, onItems, pickItem, rowIds, type PickedItem } from "../modes/items";
+import { useActions } from "../modes/use-actions";
+import { isNestDrag, useDocumentState } from "./outline-view";
 
 interface Props {
   readonly store: DocumentStore;
 }
 
-/** Where the drag in progress would drop, for the row highlight; null when it would be refused. */
-interface Pending {
-  readonly over: number;
+/** The drag in progress: the section picked up, and the row it is over (its id), if any. */
+interface Drag {
+  readonly from: PickedItem<number>;
+  readonly over: string | null;
   readonly nest: boolean;
 }
 
@@ -35,52 +39,67 @@ interface Pending {
  * Pointer and keyboard both drive it (`@dnd-kit/core`'s sensors: the handle takes Space or Enter to
  * pick up, arrows to move, Space or Enter to drop). A pointer drag starts after 4 px of movement,
  * so a click on the handle is not a drag.
+ *
+ * The section is named when it is picked up and the row it lands on when it is dropped, and both are
+ * found again in the settled document (`modes/items.ts`): a burst typed in the source view may be
+ * committed during the drag or by the drop itself. A drop that finds either of them gone or
+ * ambiguous changes nothing and says so here.
  */
 export default function OutlineTree({ store }: Props) {
   const document = useDocumentState(store);
   const items = useMemo(() => outlineOf(document), [document]);
-  const [pending, setPending] = useState<Pending | null>(null);
+  const ids = useMemo(() => rowIds("section", items.map((item) => item.text)), [items]);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const { error, run } = useActions(store);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor),
   );
 
-  const intent = (event: DragMoveEvent | DragEndEvent): { from: number; over: number; nest: boolean } | null => {
-    const from = sectionOfId(event.active.id);
-    const over = event.over === null ? null : sectionOfId(event.over.id);
-    if (from === null || over === null) return null;
-    return { from, over, nest: isNestDrag(event.delta.x) };
-  };
+  /** The section row `id` shows, named in the document on screen. */
+  const picked = (id: string | number): PickedItem<number> => pickItem(SECTION, document, items[ids.indexOf(String(id))]?.index);
+
+  const onDragStart = (event: DragStartEvent): void =>
+    setDrag({ from: picked(event.active.id), over: null, nest: false });
 
   const onDragMove = (event: DragMoveEvent): void => {
-    const next = intent(event);
-    const allowed = next !== null && outlineDrop(store.getState().document.root, next.from, next.over, next.nest) !== null;
-    setPending(allowed ? { over: next.over, nest: next.nest } : null);
+    if (drag === null) return;
+    setDrag({ ...drag, over: event.over === null ? null : String(event.over.id), nest: isNestDrag(event.delta.x) });
   };
 
   const onDragEnd = (event: DragEndEvent): void => {
-    setPending(null);
-    const drop = intent(event);
-    if (drop === null) return;
-    store.getState().dispatch((state) => applyOutlineDrop(state, drop.from, drop.over, drop.nest));
+    setDrag(null);
+    if (drag === null || event.over === null || event.over.id === event.active.id) return;
+    const nest = isNestDrag(event.delta.x);
+    run(onItems([drag.from, picked(event.over.id)], (state, from, over) => applyOutlineDrop(state, from, over, nest)));
   };
+
+  /** The row the drag would drop on in the document on screen, or null when it would be refused. */
+  const target = drag === null || drag.over === null ? null : allowedOver(drag.from, ids.indexOf(drag.over), drag.nest, document);
 
   return (
     <nav className="outline-tree" data-testid="outline-tree" aria-label="Sections">
       <div className="outline-tree-title">Sections</div>
+      {error !== null && (
+        <p className="outline-error" role="alert" data-testid="outline-tree-error">
+          {error}
+        </p>
+      )}
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
+        onDragStart={onDragStart}
         onDragMove={onDragMove}
         onDragEnd={onDragEnd}
-        onDragCancel={() => setPending(null)}
+        onDragCancel={() => setDrag(null)}
       >
         <ul className="outline-tree-list">
           {items.map((item) => (
             <TreeRow
-              key={item.index}
+              key={ids[item.index]}
+              id={ids[item.index]}
               item={item}
-              drop={pending !== null && pending.over === item.index ? (pending.nest ? "nest" : "beside") : null}
+              drop={drag !== null && target === item.index ? (drag.nest ? "nest" : "beside") : null}
             />
           ))}
         </ul>
@@ -89,13 +108,23 @@ export default function OutlineTree({ store }: Props) {
   );
 }
 
+/** `over` when section `from` may be dropped there in `state`; null when not, or when it is not found. */
+function allowedOver(from: PickedItem<number>, over: number, nest: boolean, state: DocumentState): number | null {
+  try {
+    return outlineDrop(state.root, findItem(from, state), over, nest) === null ? null : over;
+  } catch (failure) {
+    if (failure instanceof ItemMovedError) return null;
+    throw failure;
+  }
+}
+
 interface RowProps {
+  readonly id: string;
   readonly item: OutlineItem;
   readonly drop: "nest" | "beside" | null;
 }
 
-function TreeRow({ item, drop }: RowProps) {
-  const id = sectionId(item.index);
+function TreeRow({ id, item, drop }: RowProps) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useDraggable({ id });
   const { setNodeRef: setDropRef } = useDroppable({ id });
   const style: CSSProperties = {

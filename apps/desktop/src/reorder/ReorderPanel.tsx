@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import {
   DndContext,
   KeyboardSensor,
@@ -7,6 +7,7 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -24,10 +25,23 @@ import {
   normalizedText,
   outlineOf,
   rewriteCards,
+  type DocumentState,
 } from "@essaydown/core";
-import { caretBlock, type DocumentStore, type ModeMutation } from "@essaydown/editor";
+import { caretBlock, type DocumentStore } from "@essaydown/editor";
 import { useDocumentState } from "../outline/outline-view";
+import {
+  BLOCK,
+  ItemMovedError,
+  SECTION,
+  SENTENCE,
+  onItems,
+  pickItem,
+  rowIds,
+  type ItemKind,
+  type PickedItem,
+} from "../modes/items";
 import { useStoreUndoKeys } from "../modes/undo-keys";
+import { useActions } from "../modes/use-actions";
 
 interface Props {
   readonly store: DocumentStore;
@@ -57,14 +71,23 @@ function focusOf(root: Root, at: number): Focus {
   return { at, blocks };
 }
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** The index a sortable id of `prefix` names, or null for an id of another list. */
-function indexOf(prefix: string, id: string | number | undefined): number | null {
-  const match = new RegExp(`^${prefix}-(\\d+)$`).exec(String(id));
-  return match === null ? null : Number(match[1]);
+/** `state` with sentence `from` moved to where sentence `to` of the same paragraph is. */
+function moveSentence(
+  state: DocumentState,
+  [at, from]: readonly [number, number],
+  [target, to]: readonly [number, number],
+): DocumentState {
+  if (at !== target) throw new ItemMovedError("Those sentences are in two paragraphs now. Nothing was changed.");
+  // Both places are sentences of the settled document's paragraph `at`, so its block and cards exist.
+  const block = blocksOf(state.root).find((one) => one.path.length === 1 && one.path[0] === at);
+  const cards = rewriteCards(state, at);
+  if (block === undefined || cards === null) return state;
+  const order = arrayMove(
+    cards.map((_, index) => index),
+    from,
+    to,
+  );
+  return applyReorderSentences(state, block.contentId, order);
 }
 
 const PREVIEW_LENGTH = 90;
@@ -88,12 +111,17 @@ function preview(text: string): string {
  * keymap does.
  *
  * A drop onto the item's own place changes nothing and pushes nothing.
+ *
+ * An item is named when it is picked up and the one it lands on when it is dropped, and both are
+ * found again in the settled document (`modes/items.ts`): a burst typed in the source view may be
+ * committed during the drag or by the drop itself. A drop that finds either of them gone or
+ * ambiguous changes nothing and says so here.
  */
 export default function ReorderPanel({ store, mac }: Props) {
   const document = useDocumentState(store);
   const cursor = useSyncExternalStore(store.subscribe, () => store.getState().cursor);
   const cursorDocument = useSyncExternalStore(store.subscribe, () => store.getState().cursorDocument);
-  const [error, setError] = useState<string | null>(null);
+  const { error, run } = useActions(store);
   const focus = useMemo(() => {
     const caret = caretBlock({ document, cursor, cursorDocument });
     return caret === null ? null : focusOf(document.root, caret.at);
@@ -102,42 +130,20 @@ export default function ReorderPanel({ store, mac }: Props) {
   const sections = useMemo(() => outlineOf(document), [document]);
   useStoreUndoKeys(store, mac);
 
-  const run = (mutation: ModeMutation): void => {
-    try {
-      store.getState().dispatch(mutation);
-      setError(null);
-    } catch (failure) {
-      setError(describe(failure));
-    }
+  const dropSentence = (from: PickedItem<readonly [number, number]>, to: PickedItem<readonly [number, number]>): void => {
+    run(onItems([from, to], moveSentence));
+  };
+  const dropBlock = (from: PickedItem<number>, to: PickedItem<number>): void => {
+    run(onItems([from, to], (state, at, target) => applyMoveBlock(state, at, target)));
+  };
+  const dropSection = (from: PickedItem<number>, to: PickedItem<number>): void => {
+    run(onItems([from, to], (state, at, target) => applyMoveSection(state, at, target)));
   };
 
-  const dropSentence = (event: DragEndEvent): void => {
-    const from = indexOf("chip", event.active.id);
-    const to = indexOf("chip", event.over?.id);
-    if (focus === null || sentences === null || from === null || to === null || from === to) return;
-    const block = blocksOf(document.root).find((one) => one.path.length === 1 && one.path[0] === focus.at);
-    if (block === undefined) return;
-    const order = arrayMove(
-      sentences.map((_, index) => index),
-      from,
-      to,
-    );
-    run((state) => applyReorderSentences(state, block.contentId, order));
-  };
-
-  const dropBlock = (event: DragEndEvent): void => {
-    const from = indexOf("block", event.active.id);
-    const to = indexOf("block", event.over?.id);
-    if (from === null || to === null || from === to) return;
-    run((state) => applyMoveBlock(state, from, to));
-  };
-
-  const dropSection = (event: DragEndEvent): void => {
-    const from = indexOf("section", event.active.id);
-    const to = indexOf("section", event.over?.id);
-    if (from === null || to === null || from === to) return;
-    run((state) => applyMoveSection(state, from, to));
-  };
+  const chipIds = rowIds("chip", (sentences ?? []).map((sentence) => sentence.markdown));
+  const blockTexts = (focus?.blocks ?? []).map((at) => normalizedText(document.root.children[at]));
+  const blockIds = rowIds("block", blockTexts);
+  const sectionIds = rowIds("section", sections.map((section) => section.text));
 
   return (
     <aside className="reorder-panel" data-testid="reorder-panel" aria-label="Reorder">
@@ -154,11 +160,17 @@ export default function ReorderPanel({ store, mac }: Props) {
         {sentences === null || sentences.length === 0 ? (
           <p className="reorder-empty">Put the caret in a paragraph to reorder its sentences.</p>
         ) : (
-          <SortableList prefix="chip" count={sentences.length} onDragEnd={dropSentence}>
+          <SortableList
+            kind={SENTENCE}
+            state={document}
+            ids={chipIds}
+            places={sentences.map((sentence) => sentence.pos)}
+            onDrop={dropSentence}
+          >
             {sentences.map((sentence, index) => (
               <SortableItem
-                key={index}
-                id={`chip-${index}`}
+                key={chipIds[index]}
+                id={chipIds[index]}
                 testid="reorder-sentence"
                 index={index}
                 label={sentence.markdown}
@@ -174,12 +186,19 @@ export default function ReorderPanel({ store, mac }: Props) {
         {focus === null || focus.blocks.length === 0 ? (
           <p className="reorder-empty">Put the caret in a section to reorder its paragraphs.</p>
         ) : (
-          <SortableList prefix="block" ids={focus.blocks} onDragEnd={dropBlock}>
-            {focus.blocks.map((at) => {
+          <SortableList kind={BLOCK} state={document} ids={blockIds} places={focus.blocks} onDrop={dropBlock}>
+            {focus.blocks.map((at, row) => {
               const node = document.root.children[at];
-              const text = preview(normalizedText(node));
+              const text = preview(blockTexts[row]);
               return (
-                <SortableItem key={at} id={`block-${at}`} testid="reorder-block" index={at} kind={node.type} label={text}>
+                <SortableItem
+                  key={blockIds[row]}
+                  id={blockIds[row]}
+                  testid="reorder-block"
+                  index={at}
+                  kind={node.type}
+                  label={text}
+                >
                   {node.type !== "paragraph" && <span className="reorder-kind">{node.type}</span>}
                   {text}
                 </SortableItem>
@@ -193,11 +212,17 @@ export default function ReorderPanel({ store, mac }: Props) {
         {sections.length === 0 ? (
           <p className="reorder-empty">This essay has no headings.</p>
         ) : (
-          <SortableList prefix="section" count={sections.length} onDragEnd={dropSection}>
+          <SortableList
+            kind={SECTION}
+            state={document}
+            ids={sectionIds}
+            places={sections.map((section) => section.index)}
+            onDrop={dropSection}
+          >
             {sections.map((section) => (
               <SortableItem
-                key={section.index}
-                id={`section-${section.index}`}
+                key={sectionIds[section.index]}
+                id={sectionIds[section.index]}
                 testid="reorder-section"
                 index={section.index}
                 depth={section.depth}
@@ -213,24 +238,36 @@ export default function ReorderPanel({ store, mac }: Props) {
   );
 }
 
-interface ListProps {
-  readonly prefix: string;
-  /** The items' indices, when they are not simply 0..count-1. */
-  readonly ids?: readonly number[];
-  readonly count?: number;
-  readonly onDragEnd: (event: DragEndEvent) => void;
+interface ListProps<P> {
+  readonly kind: ItemKind<P>;
+  /** The snapshot the rows were made from. */
+  readonly state: DocumentState;
+  /** The rows' ids and, one for one, the places of the items they show. */
+  readonly ids: readonly string[];
+  readonly places: readonly P[];
+  /** A drop of one row on another, both named in the snapshot they were on screen in. */
+  readonly onDrop: (from: PickedItem<P>, to: PickedItem<P>) => void;
   readonly children: ReactNode;
 }
 
-function SortableList({ prefix, ids, count = 0, onDragEnd, children }: ListProps) {
+function SortableList<P>({ kind, state, ids, places, onDrop, children }: ListProps<P>) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const items = (ids ?? Array.from({ length: count }, (_, index) => index)).map((index) => `${prefix}-${index}`);
+  /** The item picked up: named then, because its row may be another's by the time of the drop. */
+  const from = useRef<PickedItem<P> | null>(null);
+  const picked = (id: string | number): PickedItem<P> => pickItem(kind, state, places[ids.indexOf(String(id))]);
+  const onDragStart = (event: DragStartEvent): void => {
+    from.current = picked(event.active.id);
+  };
+  const onDragEnd = (event: DragEndEvent): void => {
+    if (from.current === null || event.over === null || event.over.id === event.active.id) return;
+    onDrop(from.current, picked(event.over.id));
+  };
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-      <SortableContext items={items} strategy={verticalListSortingStrategy}>
+    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd}>
+      <SortableContext items={[...ids]} strategy={verticalListSortingStrategy}>
         <ol className="reorder-list">{children}</ol>
       </SortableContext>
     </DndContext>

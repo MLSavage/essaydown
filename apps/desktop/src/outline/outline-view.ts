@@ -15,17 +15,6 @@ export function isNestDrag(deltaX: number): boolean {
   return deltaX >= NEST_OFFSET_PX;
 }
 
-/** The section index a tree row's draggable/droppable id names, or null for any other id. */
-export function sectionOfId(id: string | number): number | null {
-  const match = /^section-(\d+)$/.exec(String(id));
-  return match === null ? null : Number(match[1]);
-}
-
-/** The id of section `index`'s tree row, as {@link sectionOfId} reads it back. */
-export function sectionId(index: number): string {
-  return `section-${index}`;
-}
-
 /**
  * The store's present snapshot, re-rendering on a snapshot change only (a caret move notifies the
  * store too, and the Outline shows nothing of the caret).

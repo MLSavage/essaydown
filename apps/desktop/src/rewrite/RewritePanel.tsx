@@ -9,6 +9,7 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
 import type { Root } from "mdast";
 import {
@@ -18,12 +19,24 @@ import {
   applyUseVariant,
   rewriteCards,
   unattachedRewrites,
+  type DocumentState,
   type RewriteCard,
   type UnattachedRewrite,
 } from "@essaydown/core";
 import { caretBlock, type CaretBlock, type DocumentStore, type ModeMutation } from "@essaydown/editor";
 import { useDocumentState } from "../outline/outline-view";
+import {
+  ORPHAN,
+  SENTENCE,
+  VARIANT,
+  onItems,
+  pickItem,
+  rowIds,
+  type PickedItem,
+} from "../modes/items";
 import { useStoreUndoKeys } from "../modes/undo-keys";
+import { useActions } from "../modes/use-actions";
+import { useRows } from "../modes/use-rows";
 
 interface Props {
   readonly store: DocumentStore;
@@ -59,22 +72,8 @@ function focusOf(root: Root, caret: CaretBlock | null, section: boolean): Focus 
   return { blocks, caret };
 }
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function sentenceId(pos: readonly number[]): string {
-  return `sentence-${pos.join("-")}`;
-}
-
-function posOfId(id: string | number): [number, number] | null {
-  const match = /^sentence-(\d+)-(\d+)$/.exec(String(id));
-  return match === null ? null : [Number(match[1]), Number(match[2])];
-}
-
-function orphanOfId(id: string | number): number | null {
-  const match = /^orphan-(\d+)$/.exec(String(id));
-  return match === null ? null : Number(match[1]);
+function sentenceId(row: number): string {
+  return `sentence-${row}`;
 }
 
 /**
@@ -88,13 +87,18 @@ function orphanOfId(id: string | number): number | null {
  * Every change is one store mutation from `core/rewrite.ts`, so one undo step holding both the
  * Markdown and the sidecar (§6.5); Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z pressed outside the editor and
  * the text fields step the store like the editor's keymap does.
+ *
+ * Every action names its sentence, variant or unattached entry as the sidebar shows it, and finds it
+ * again in the settled document (`modes/items.ts`); one that is gone or ambiguous changes nothing
+ * and is reported here. An add-variant field settles the source view's pending burst when it takes
+ * focus, so no commit replaces the cards under a half-typed draft.
  */
 export default function RewritePanel({ store, mac }: Props) {
   const document = useDocumentState(store);
   const cursor = useSyncExternalStore(store.subscribe, () => store.getState().cursor);
   const cursorDocument = useSyncExternalStore(store.subscribe, () => store.getState().cursorDocument);
   const [section, setSection] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { error, run } = useActions(store);
   const focus = useMemo(
     () => focusOf(document.root, caretBlock({ document, cursor, cursorDocument }), section),
     [document, cursor, cursorDocument, section],
@@ -104,27 +108,36 @@ export default function RewritePanel({ store, mac }: Props) {
     [document, focus],
   );
   const orphans = useMemo(() => unattachedRewrites(document), [document]);
+  const shown = groups.flatMap((group) => group.cards ?? []);
+  const rows = useRows(
+    shown.map((card) => ({ key: card.markdown, place: String(card.pos) })),
+    (text) => !SENTENCE.list(document).some((one) => one.key === text),
+  );
+  const rowOf = (card: RewriteCard): number => rows[shown.indexOf(card)].id;
+  /** A paragraph is its oldest card's (a new row's id is always the highest), so its cards stay mounted. */
+  const paragraphId = (at: number, cards: readonly RewriteCard[]): string =>
+    cards.length === 0 ? `block-${at}` : `cards-${Math.min(...cards.map(rowOf))}`;
+  const orphanIds = rowIds("orphan", orphans.map((orphan) => orphan.entry.anchor.text));
+  /** The entry being dragged: named at the pick-up, because its row may be another's by the drop. */
+  const dragged = useRef<PickedItem<number> | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor),
   );
 
-  const run = (mutation: ModeMutation): boolean => {
-    try {
-      store.getState().dispatch(mutation);
-      setError(null);
-      return true;
-    } catch (failure) {
-      setError(describe(failure));
-      return false;
-    }
+  const onDragStart = (event: DragStartEvent): void => {
+    dragged.current = pickItem(ORPHAN, document, orphans[orphanIds.indexOf(String(event.active.id))]?.index);
   };
 
   const onDragEnd = (event: DragEndEvent): void => {
-    const orphan = orphanOfId(event.active.id);
-    const pos = event.over === null ? null : posOfId(event.over.id);
-    if (orphan === null || pos === null) return;
-    run((state) => applyReattach(state, orphan, pos));
+    if (dragged.current === null || event.over === null) return;
+    const over = event.over.id;
+    const at = rows.findIndex((row) => sentenceId(row.id) === over);
+    run(
+      onItems([dragged.current, pickItem(SENTENCE, document, shown[at]?.pos)], (state, orphan, pos) =>
+        applyReattach(state, orphan, pos),
+      ),
+    );
   };
 
   useStoreUndoKeys(store, mac);
@@ -158,7 +171,7 @@ export default function RewritePanel({ store, mac }: Props) {
           {error}
         </p>
       )}
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd}>
         <div className="rewrite-cards">
           {groups.length === 0 && (
             <p className="rewrite-empty" data-testid="rewrite-empty">
@@ -177,13 +190,16 @@ export default function RewritePanel({ store, mac }: Props) {
                 </p>
               ) : null
             ) : (
-              <ol key={at} className="rewrite-paragraph" data-testid="rewrite-paragraph" data-block={at}>
+              <ol key={paragraphId(at, cards)} className="rewrite-paragraph" data-testid="rewrite-paragraph" data-block={at}>
                 {cards.map((card, index) => (
                   <SentenceCard
-                    key={sentenceId(card.pos)}
+                    key={rowOf(card)}
+                    row={rowOf(card)}
+                    document={document}
                     card={card}
                     active={activeSentence(at, cards) === index}
                     run={run}
+                    settle={() => store.getState().settle()}
                   />
                 ))}
               </ol>
@@ -196,8 +212,8 @@ export default function RewritePanel({ store, mac }: Props) {
             <p className="rewrite-empty">Nothing unattached.</p>
           ) : (
             <ul className="rewrite-orphans">
-              {orphans.map((orphan) => (
-                <OrphanCard key={orphan.index} orphan={orphan} run={run} />
+              {orphans.map((orphan, at) => (
+                <OrphanCard key={orphanIds[at]} id={orphanIds[at]} document={document} orphan={orphan} run={run} />
               ))}
             </ul>
           )}
@@ -208,22 +224,27 @@ export default function RewritePanel({ store, mac }: Props) {
 }
 
 interface CardProps {
+  readonly row: number;
+  /** The snapshot the card was made from. */
+  readonly document: DocumentState;
   readonly card: RewriteCard;
   readonly active: boolean;
   readonly run: (mutation: ModeMutation) => boolean;
+  readonly settle: () => void;
 }
 
 function isModEnter(event: KeyboardEvent<HTMLElement>): boolean {
   return event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
 }
 
-function SentenceCard({ card, active, run }: CardProps) {
+function SentenceCard({ row, document, card, active, run, settle }: CardProps) {
   const variants = card.entry?.variants ?? [];
   const chosen = card.entry?.chosen ?? null;
   const [selected, setSelected] = useState<number | null>(chosen);
   const [draft, setDraft] = useState("");
   const item = useRef<HTMLLIElement | null>(null);
-  const { setNodeRef, isOver } = useDroppable({ id: sentenceId(card.pos) });
+  const { setNodeRef, isOver } = useDroppable({ id: sentenceId(row) });
+  const sentence = pickItem(SENTENCE, document, card.pos);
 
   // The caret's sentence is kept in view (task 3.4: "sidebar auto-scrolls to the cursor's sentence").
   useEffect(() => {
@@ -232,7 +253,7 @@ function SentenceCard({ card, active, run }: CardProps) {
 
   const add = (): void => {
     const next = variants.length;
-    if (run((state) => applyAddVariant(state, card.pos, draft, new Date().toISOString()))) {
+    if (run(onItems([sentence], (state, pos) => applyAddVariant(state, pos, draft, new Date().toISOString())))) {
       setSelected(next);
       setDraft("");
     }
@@ -265,7 +286,7 @@ function SentenceCard({ card, active, run }: CardProps) {
               <label>
                 <input
                   type="radio"
-                  name={sentenceId(card.pos)}
+                  name={sentenceId(row)}
                   data-testid="rewrite-variant-radio"
                   checked={selected === index}
                   onChange={() => setSelected(index)}
@@ -283,6 +304,7 @@ function SentenceCard({ card, active, run }: CardProps) {
         rows={2}
         placeholder="Another way to say it… (Cmd/Ctrl+Enter adds)"
         value={draft}
+        onFocus={settle}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
           if (!isModEnter(event)) return;
@@ -299,7 +321,13 @@ function SentenceCard({ card, active, run }: CardProps) {
           data-testid="rewrite-use"
           disabled={selected === null || selected >= variants.length}
           onClick={() => {
-            if (selected !== null) run((state) => applyUseVariant(state, card.pos, selected, new Date().toISOString()));
+            if (selected === null) return;
+            const variant = pickItem(VARIANT, document, [card.pos[0], card.pos[1], selected] as const);
+            run(
+              onItems([sentence, variant], (state, pos, [, , index]) =>
+                applyUseVariant(state, pos, index, new Date().toISOString()),
+              ),
+            );
           }}
         >
           Use this
@@ -322,14 +350,15 @@ function SentenceCard({ card, active, run }: CardProps) {
 }
 
 interface OrphanProps {
+  readonly id: string;
+  /** The snapshot the row was made from. */
+  readonly document: DocumentState;
   readonly orphan: UnattachedRewrite;
   readonly run: (mutation: ModeMutation) => boolean;
 }
 
-function OrphanCard({ orphan, run }: OrphanProps) {
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useDraggable({
-    id: `orphan-${orphan.index}`,
-  });
+function OrphanCard({ id, document, orphan, run }: OrphanProps) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useDraggable({ id });
   return (
     <li
       ref={setNodeRef}
@@ -363,7 +392,7 @@ function OrphanCard({ orphan, run }: OrphanProps) {
         type="button"
         className="rewrite-orphan-delete"
         data-testid="rewrite-orphan-delete"
-        onClick={() => run((state) => applyDeleteOrphan(state, orphan.index))}
+        onClick={() => run(onItems([pickItem(ORPHAN, document, orphan.index)], (state, at) => applyDeleteOrphan(state, at)))}
       >
         Delete
       </button>
