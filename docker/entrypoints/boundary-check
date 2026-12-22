@@ -16,6 +16,7 @@ for c in "node --version" "pnpm --version" "cargo --version" "rustc --version" \
 done
 printf '%-22s %s\n' "tauri-driver" "$(cargo install --list 2>/dev/null | grep -m1 '^tauri-driver' || echo MISSING) ($(tauri-driver --help 2>&1 | head -1))"
 echo "== poppler-utils (apt) $(dpkg-query -W -f='${Version}' poppler-utils 2>/dev/null)"
+echo "== unzip (apt) $(dpkg-query -W -f='${Version}' unzip 2>/dev/null)"
 
 echo "== environment"
 if env | grep -E '^[A-Za-z0-9_]*_API_KEY=|^GH_TOKEN=|^GITHUB_TOKEN=' ; then bad "credential-like environment variable present"; else ok "no *_API_KEY / GH_TOKEN / GITHUB_TOKEN in env"; fi
