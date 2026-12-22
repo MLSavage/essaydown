@@ -25,7 +25,7 @@ import {
   outlineOf,
   rewriteCards,
 } from "@essaydown/core";
-import { cursorBlock, mdastToPM, type DocumentStore, type ModeMutation } from "@essaydown/editor";
+import { caretBlock, type DocumentStore, type ModeMutation } from "@essaydown/editor";
 import { useDocumentState } from "../outline/outline-view";
 import { useStoreUndoKeys } from "../modes/undo-keys";
 
@@ -45,8 +45,7 @@ function isHeading(root: Root, at: number): boolean {
   return root.children[at]?.type === "heading";
 }
 
-function focusOf(root: Root, at: number | null): Focus | null {
-  if (at === null || at >= root.children.length) return null;
+function focusOf(root: Root, at: number): Focus {
   const shift = root.children[0]?.type === "yaml" ? 1 : 0;
   let first = at;
   while (first > shift && !isHeading(root, first)) first -= 1;
@@ -93,15 +92,12 @@ function preview(text: string): string {
 export default function ReorderPanel({ store, mac }: Props) {
   const document = useDocumentState(store);
   const cursor = useSyncExternalStore(store.subscribe, () => store.getState().cursor);
+  const cursorDocument = useSyncExternalStore(store.subscribe, () => store.getState().cursorDocument);
   const [error, setError] = useState<string | null>(null);
-  const doc = useMemo(() => mdastToPM(document.root).doc, [document.root]);
   const focus = useMemo(() => {
-    if (cursor === null) return null;
-    const position = cursorBlock(doc, cursor);
-    if (position === null) return null;
-    const shift = document.root.children[0]?.type === "yaml" ? 1 : 0;
-    return focusOf(document.root, position.block + shift);
-  }, [document.root, doc, cursor]);
+    const caret = caretBlock({ document, cursor, cursorDocument });
+    return caret === null ? null : focusOf(document.root, caret.at);
+  }, [document, cursor, cursorDocument]);
   const sentences = useMemo(() => (focus === null ? null : rewriteCards(document, focus.at)), [document, focus]);
   const sections = useMemo(() => outlineOf(document), [document]);
   useStoreUndoKeys(store, mac);

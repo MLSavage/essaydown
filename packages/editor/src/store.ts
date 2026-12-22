@@ -22,6 +22,7 @@ import { keymap as proseMirrorKeymap } from "prosemirror-keymap";
 import type { Node as PMNode } from "prosemirror-model";
 import { Selection, type Command, type EditorState, type Plugin, type Transaction } from "prosemirror-state";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { CursorDocument } from "./cursor-block.js";
 import { LINE_ENDING, keptCharacters, mdastToPM, pmToMdastWithSources, schema } from "./schema.js";
 
 /**
@@ -79,8 +80,17 @@ export interface DocumentStoreState {
    * of any snapshot: a cursor move is not an edit, so it never pushes and an undo never restores it.
    */
   readonly cursor: number | null;
-  /** Record the caret; a no-op when it is already there, so a subscriber is not woken for nothing. */
-  setCursor(position: number): void;
+  /**
+   * The document {@link cursor} is a position in, set with it, or `null` when the reporter named
+   * none. A reader that needs the caret's block resolves the cursor here (`caretBlock`), never in a
+   * document rebuilt from the root, which lacks the empty paragraphs the user opened (task 6.9).
+   */
+  readonly cursorDocument: CursorDocument | null;
+  /**
+   * Record the caret and the document it is in (the one last reported, when `within` is left out);
+   * a no-op when both are already there, so a subscriber is not woken for nothing.
+   */
+  setCursor(position: number, within?: CursorDocument): void;
   /**
    * Apply a {@link ModeMutation} to the current snapshot and push its result as one undo step: no
    * coalescing key, so it never merges with a typing burst or with the next mode mutation. A
@@ -140,8 +150,11 @@ export function createDocumentStore(
       stack: seed,
       document: current(seed),
       cursor: null,
-      setCursor: (position) => {
-        if (get().cursor !== position) set({ cursor: position });
+      cursorDocument: null,
+      setCursor: (position, given) => {
+        const { cursor, cursorDocument } = get();
+        const within = given ?? cursorDocument;
+        if (cursor !== position || cursorDocument !== within) set({ cursor: position, cursorDocument: within });
       },
       dispatch: (mutation) => {
         settle();
@@ -455,6 +468,8 @@ export function bindProseMirror(
   const now = options.now ?? Date.now;
   /** The `Root` the view is currently showing; see the module comment on reference identity. */
   let shown = store.getState().document.root;
+  /** The view's document and the root it shows, as the cursor is reported with (task 6.9). */
+  let within: CursorDocument;
 
   const pull = (root: Root): void => {
     shown = root;
@@ -462,7 +477,8 @@ export function bindProseMirror(
     // The initial pull of a view already built from this root, and a re-entrant notification for
     // a snapshot that happens to hold the same document, both land here with nothing to do.
     if (!doc.eq(view.state.doc)) view.updateState(view.state.apply(replaceKeepingCaret(view.state, doc)));
-    store.getState().setCursor(view.state.selection.head);
+    within = { doc: view.state.doc, root, sources: null };
+    store.getState().setCursor(view.state.selection.head, within);
   };
 
   pull(shown);
@@ -480,6 +496,7 @@ export function bindProseMirror(
         const after = pmToMdastWithSources({ doc: next.doc, frontMatter });
         const root = after.root;
         shown = root;
+        within = { doc: next.doc, root, sources: after.sources };
         const sidecar = carryEdit(
           document,
           root,
@@ -487,7 +504,7 @@ export function bindProseMirror(
         );
         commit(root, sidecar, { coalesceKey, at: now() });
       }
-      store.getState().setCursor(next.selection.head);
+      store.getState().setCursor(next.selection.head, within);
     },
     destroy: unsubscribe,
   };

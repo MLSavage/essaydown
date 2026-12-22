@@ -39,7 +39,7 @@ const MOD_KEY = platform() === "darwin" ? "Meta" : "Control";
 const P4 = blocksOf(parse(CANONICAL)).filter((block) => block.path.length === 1 && block.node.type === "paragraph")[3]
   .path[0];
 const BLOCK = `${EDITOR} > :nth-child(${P4 + 1})`;
-const card = (index: number): string => `[data-testid="rewrite-sentence"][data-block="${P4}"][data-index="${index}"]`;
+const card = (index: number, block = P4): string => `[data-testid="rewrite-sentence"][data-block="${block}"][data-index="${index}"]`;
 
 interface Readout {
   readonly mode: string | null;
@@ -151,16 +151,16 @@ function diskSidecar(path: string): Sidecar | null {
   }
 }
 
-async function addVariant(index: number, text: string): Promise<void> {
-  const field = `${card(index)} [data-testid="rewrite-add"]`;
-  const before = (await cardView(card(index)))?.variants.length ?? 0;
+async function addVariant(index: number, text: string, block = P4): Promise<void> {
+  const field = `${card(index, block)} [data-testid="rewrite-add"]`;
+  const before = (await cardView(card(index, block)))?.variants.length ?? 0;
   await centreOf(field);
   await clickCentreOf(field);
   // `clickCentreOf`'s embedded branch focuses buttons, inputs and the editor, not a textarea.
   await browser.execute((sel) => (document.querySelector(sel) as HTMLTextAreaElement | null)?.focus(), field);
   await typeText(field, text);
   await pressModChord("Enter");
-  await browser.waitUntil(async () => (await cardView(card(index)))?.variants.length === before + 1, {
+  await browser.waitUntil(async () => (await cardView(card(index, block)))?.variants.length === before + 1, {
     timeout: 5000,
     interval: 50,
     timeoutMsg: `Cmd/Ctrl+Enter never added ${text}`,
@@ -362,5 +362,60 @@ describe("Rewrite mode (task 3.4)", () => {
       },
       { timeout: 5000, interval: 50, timeoutMsg: "the re-anchored entry never reached the disk" },
     );
+  });
+
+  // Task 6.9: the panel resolves the caret in the document on screen, which holds the empty
+  // paragraph the first Enter opened and the Markdown does not.
+  it("Enter, Enter, type: the cards are the typed paragraph's, and 'Use this' rewrites it", async function () {
+    this.timeout(90000);
+    const file = "blank-lines.md";
+    writeFileSync(join(workspace, file), "First part here.\n\nNext part here. It has two.\n");
+    await openThroughRestore(workspace, file);
+    const first = `${EDITOR} > :nth-child(1)`;
+    await caretAtText(EDITOR, first, (await editableTextOf(first)).length);
+    await browser.waitUntil(async () => (await cardView(card(0, 0)))?.active === "true", {
+      timeout: 5000,
+      interval: 50,
+      timeoutMsg: "the first paragraph's card never became the active one",
+    });
+
+    for (const paragraphs of [3, 4]) {
+      await browser.keys(["Enter"]);
+      await browser.waitUntil(
+        () =>
+          browser.execute(
+            (sel, count) =>
+              document.querySelectorAll(sel).length === count &&
+              document.querySelector('[data-testid="rewrite-sentence"]') === null &&
+              document.querySelector('.rewrite-cards [data-testid="rewrite-empty"]') !== null,
+            `${EDITOR} > p`,
+            paragraphs,
+          ),
+        { timeout: 5000, interval: 50, timeoutMsg: `an empty paragraph of ${paragraphs} still showed a neighbour's cards` },
+      );
+    }
+    await typeText(EDITOR, "Typed now. And more.");
+    await browser.waitUntil(async () => (await cardView(card(1, 1)))?.active === "true", {
+      timeout: 5000,
+      interval: 50,
+      timeoutMsg: "the typed paragraph's second sentence never became the active card",
+    });
+    assert.equal((await cardView(card(1, 1)))?.text, "And more.");
+    assert.equal(await cardView(card(0, 2)), null, "the next paragraph's cards are shown");
+    assert.equal(await editableTextOf(`${EDITOR} > :nth-child(3)`), "Typed now. And more.");
+
+    await addVariant(1, "Or les.", 1);
+    await clickCentreOf(`${card(1, 1)} [data-testid="rewrite-use"]`);
+    const expected = "First part here.\n\nTyped now. Or les.\n\nNext part here. It has two.\n";
+    await browser.waitUntil(async () => (await readout()).markdown === expected, {
+      timeout: 5000,
+      interval: 50,
+      timeoutMsg: "'Use this' never rewrote the typed paragraph's second sentence",
+    });
+    await browser.waitUntil(() => readFileSync(join(workspace, file), "utf8") === expected, {
+      timeout: 5000,
+      interval: 50,
+      timeoutMsg: "the rewritten sentence never reached the disk",
+    });
   });
 });

@@ -83,4 +83,11 @@ export function placeholder(): string {
   return "editor";
 }
 
-export { cursorBlock, type CursorBlock } from "./cursor-block.js";
+export {
+  caretBlock,
+  cursorBlock,
+  type CaretBlock,
+  type CaretState,
+  type CursorBlock,
+  type CursorDocument,
+} from "./cursor-block.js";

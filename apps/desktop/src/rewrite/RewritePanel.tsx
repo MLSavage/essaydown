@@ -11,7 +11,6 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import type { Root } from "mdast";
-import type { Node as PMNode } from "prosemirror-model";
 import {
   applyAddVariant,
   applyDeleteOrphan,
@@ -22,7 +21,7 @@ import {
   type RewriteCard,
   type UnattachedRewrite,
 } from "@essaydown/core";
-import { cursorBlock, mdastToPM, type DocumentStore, type ModeMutation } from "@essaydown/editor";
+import { caretBlock, type CaretBlock, type DocumentStore, type ModeMutation } from "@essaydown/editor";
 import { useDocumentState } from "../outline/outline-view";
 import { useStoreUndoKeys } from "../modes/undo-keys";
 
@@ -36,8 +35,8 @@ interface Props {
 interface Focus {
   /** Root indices of the blocks shown, in order. */
   readonly blocks: readonly number[];
-  /** The caret's root index and plain-text offset, or null before the editor reported a caret. */
-  readonly caret: { readonly at: number; readonly offset: number | null } | null;
+  /** The caret's root index and plain-text offset, or null when it is in no block (`caretBlock`). */
+  readonly caret: CaretBlock | null;
 }
 
 function isHeading(root: Root, at: number): boolean {
@@ -45,13 +44,10 @@ function isHeading(root: Root, at: number): boolean {
 }
 
 /** The cursor's block, or every block between the headings around it when `section` is on. */
-function focusOf(root: Root, doc: PMNode, cursor: number | null, section: boolean): Focus {
-  if (cursor === null) return { blocks: [], caret: null };
+function focusOf(root: Root, caret: CaretBlock | null, section: boolean): Focus {
+  if (caret === null) return { blocks: [], caret };
+  const { at } = caret;
   const shift = root.children[0]?.type === "yaml" ? 1 : 0;
-  const position = cursorBlock(doc, cursor);
-  if (position === null) return { blocks: [], caret: null };
-  const at = position.block + shift;
-  const caret = { at, offset: position.offset };
   if (!section) return { blocks: [at], caret };
   let first = at;
   while (first > shift && !isHeading(root, first)) first -= 1;
@@ -96,11 +92,13 @@ function orphanOfId(id: string | number): number | null {
 export default function RewritePanel({ store, mac }: Props) {
   const document = useDocumentState(store);
   const cursor = useSyncExternalStore(store.subscribe, () => store.getState().cursor);
+  const cursorDocument = useSyncExternalStore(store.subscribe, () => store.getState().cursorDocument);
   const [section, setSection] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The editor's doc for this root (the cursor is a position in it), converted once per snapshot.
-  const doc = useMemo(() => mdastToPM(document.root).doc, [document.root]);
-  const focus = useMemo(() => focusOf(document.root, doc, cursor, section), [document.root, doc, cursor, section]);
+  const focus = useMemo(
+    () => focusOf(document.root, caretBlock({ document, cursor, cursorDocument }), section),
+    [document, cursor, cursorDocument, section],
+  );
   const groups = useMemo(
     () => focus.blocks.map((at) => ({ at, cards: rewriteCards(document, at) })),
     [document, focus],

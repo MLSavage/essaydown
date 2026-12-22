@@ -8,7 +8,7 @@ import { parse } from "../../../packages/core/src/parse.js";
 import { sectionsOf } from "../../../packages/core/src/blocks.js";
 import { emptySidecar, type Sidecar } from "../../../packages/core/src/sidecar.js";
 import { applyAddVariant } from "../../../packages/core/src/rewrite.js";
-import { caretAtText, clickCentreOf, dragBetween, editableTextOf, pressModChord, reloadPage } from "./routes.js";
+import { caretAtText, clickCentreOf, dragBetween, editableTextOf, pressModChord, reloadPage, typeText } from "./routes.js";
 
 // Reorder mode (task 3.5). Acceptance: sentence 3 → 1 in paragraph 4 → expected/essay-fixture.
 // reorder-sentence.md with marks intact; paragraph 2 → 4 in section 3 → expected/essay-fixture.
@@ -275,5 +275,47 @@ describe("Reorder mode (task 3.5)", () => {
 
     await browser.execute(() => (document.activeElement as HTMLElement | null)?.blur());
     await undoTo(before, "keyboard section move");
+  });
+
+  // Task 6.9: the panel resolves the caret in the document on screen, which holds the empty
+  // paragraph the first Enter opened and the Markdown does not.
+  it("Enter, Enter, type: the chips are the typed paragraph's, and a drop reorders it", async function () {
+    this.timeout(90000);
+    const file = "blank-lines.md";
+    writeFileSync(join(workspace, file), "First part here.\n\nNext part here. It has two.\n");
+    await openThroughRestore(workspace, file);
+    const length = (await editableTextOf(blockSelector(0))).length;
+    await caretAtText(EDITOR, blockSelector(0), length);
+    await browser.waitUntil(async () => (await count(chip(0))) === 1 && (await count(chip(1))) === 0, {
+      timeout: 5000,
+      interval: 50,
+      timeoutMsg: "the sidebar never showed the first paragraph's one sentence",
+    });
+
+    for (const paragraphs of [3, 4]) {
+      await browser.keys(["Enter"]);
+      await browser.waitUntil(
+        async () =>
+          (await count(`${EDITOR} > p`)) === paragraphs &&
+          (await count('[data-testid="reorder-sentence"]')) === 0 &&
+          (await count('[data-testid="reorder-block"]')) === 0,
+        { timeout: 5000, interval: 50, timeoutMsg: `an empty paragraph of ${paragraphs} still showed a neighbour's items` },
+      );
+    }
+    await typeText(EDITOR, "Beta goes last. Alpha goes first. Then rest.");
+    await browser.waitUntil(async () => (await count(chip(2))) === 1, {
+      timeout: 5000,
+      interval: 50,
+      timeoutMsg: "the sidebar never showed the typed paragraph's three sentences",
+    });
+    assert.equal(await editableTextOf(blockSelector(2)), "Beta goes last. Alpha goes first. Then rest.");
+    assert.equal(await count('[data-testid="reorder-block"]'), 3);
+    const prior = await readout();
+
+    await dragBetween(...(await handlesOf(chip(1), chip(0))));
+    const expected = "First part here.\n\nAlpha goes first. Beta goes last. Then rest.\n\nNext part here. It has two.\n";
+    const after = await waitForMarkdown(expected, "the drop never reordered the typed paragraph");
+    assert.equal(after.snapshots, prior.snapshots + 1, "the drop was not exactly one undo step");
+    await waitForDisk(join(workspace, file), expected, "the reordered paragraph never reached the disk");
   });
 });
