@@ -2,6 +2,7 @@
 // job installs `unzip` before it needs it, one run shows every failing test step, a job that made
 // no artifact does not fail `merge-logs`, `collect` names a missing installer, and every artifact
 // keeps its name. Every file in .github/workflows is read, so a new one is covered.
+// Task 6.27 (DECISIONS #076): when `launch-windows`, `verify-dmg` and `publish` start.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +29,7 @@ type Job = {
   "runs-on"?: string;
   uses?: string;
   if?: string;
+  needs?: string | string[];
   steps?: Step[];
   strategy?: { matrix?: Record<string, unknown> };
   "continue-on-error"?: string;
@@ -424,5 +426,133 @@ describe("artifact names", () => {
     for (const kind of ["macos", "windows", "deb", "appimage"]) {
       expect(artifacts("build-installers.yml")).toContain(`installer-${kind}`);
     }
+  });
+});
+
+type Result = "success" | "failure" | "cancelled" | "skipped";
+
+/**
+ * How each job of a workflow ends when the jobs in `ends` end that way and the rest succeed, as
+ * GitHub decides whether a job starts: success() and failure() look at every job it needs, directly
+ * or through another, and a job that does not start ends `skipped`. `cancelled` is the run's.
+ */
+function results(file: string, ends: Record<string, Result> = {}, cancelled = false): Record<string, Result> {
+  const all: Record<string, Job> = Object.fromEntries(jobsIn(text(file)));
+  const out: Record<string, Result> = {};
+  const above = (name: string): string[] =>
+    [all[name].needs ?? []].flat().flatMap((needed) => [needed, ...above(needed)]);
+  const end = (name: string): Result => {
+    if (out[name]) return out[name];
+    const before = above(name).map(end);
+    const runs = holdsJob(all[name].if ?? "success()", {
+      succeeded: !cancelled && before.every((result) => result === "success"),
+      failed: before.includes("failure"),
+      cancelled,
+    });
+    return (out[name] = runs ? (ends[name] ?? "success") : "skipped");
+  };
+  Object.keys(all).forEach(end);
+  return out;
+}
+
+const starts = (file: string, name: string, ...args: [Record<string, Result>?, boolean?]) =>
+  results(file, ...args)[name] !== "skipped";
+
+/** A job's `if:`, for the status functions; anything else in it throws. */
+function holdsJob(condition: string, state: { succeeded: boolean; failed: boolean; cancelled: boolean }): boolean {
+  let source = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  if (!/\b(always|success|failure|cancelled)\(\)/.test(source)) source = `success() && (${source})`;
+  source = source
+    .replace(/always\(\)/g, "true")
+    .replace(/cancelled\(\)/g, String(state.cancelled))
+    .replace(/failure\(\)/g, String(state.failed))
+    .replace(/success\(\)/g, String(state.succeeded));
+  if (!/^(?:\s|true|false|&&|\|\||!|\(|\))+$/.test(source)) throw new Error(`not read here: ${condition}`);
+  return new Function(`return ${source};`)() as boolean;
+}
+
+/**
+ * The `build` job calls build-installers.yml, whose one job builds on three machines. The caller sees
+ * one result: `failure` when any of them failed, else `cancelled` when any was cancelled. A job's
+ * `if:` cannot read the matrix, so a build is skipped only with the other two.
+ */
+const BUILDS = ["macos", "linux", "windows"] as const;
+type Build = (typeof BUILDS)[number];
+const BUILD_ENDS = ["failure", "cancelled", "skipped"] as const;
+const buildCall = (ends: Partial<Record<Build, Result>>): Result =>
+  BUILD_ENDS.find((result) => Object.values(ends).includes(result)) ?? "success";
+
+describe("release-candidate.yml's launch-windows (task 6.27)", () => {
+  const candidate = "release-candidate.yml";
+  const windows = job(candidate, "launch-windows");
+
+  it("waits for the three builds", () => {
+    expect(rows(job("build-installers.yml", "build")).map((row) => row.name)).toEqual(BUILDS);
+    expect(windows.needs).toBe("build");
+  });
+
+  it.each(
+    (["failure", "cancelled"] as const).flatMap((result) => [
+      ["the macOS build", result, { macos: result }],
+      ["the Linux build", result, { linux: result }],
+      ["both", result, { macos: result, linux: result }],
+    ] as const),
+  )("starts when %s ended in %s", (_, result, ends) => {
+    expect(buildCall(ends)).toBe(result);
+    expect(starts(candidate, "launch-windows", { build: buildCall(ends) })).toBe(true);
+  });
+
+  it("starts after a good build, and not once the run is cancelled", () => {
+    expect(starts(candidate, "launch-windows")).toBe(true);
+    for (const result of ["success", "failure", "cancelled"] as const) {
+      expect(starts(candidate, "launch-windows", { build: result }, true)).toBe(false);
+    }
+  });
+
+  it("has the condition the two Linux launch jobs have", () => {
+    for (const name of ["launch-appimage", "launch-deb"]) expect(windows.if).toBe(job(candidate, name).if);
+  });
+
+  it("fails at the download when its .msi is missing", () => {
+    const steps = windows.steps ?? [];
+    const download = steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
+    // Downloaded by name, a missing artifact is an error; by pattern it is not.
+    expect(steps[download].with).toEqual({ name: "installer-windows", path: "dist" });
+    expect(steps[download].if).toBeUndefined();
+    expect(steps.slice(0, download).map(key)).toEqual(["actions/checkout@v4"]);
+  });
+
+  it("is not excused, nor is any other job or step of the release candidate", () => {
+    for (const [, of] of jobsIn(text(candidate))) {
+      expect(of["continue-on-error"]).toBeUndefined();
+      expect((of.steps ?? []).filter((step) => step["continue-on-error"] !== undefined)).toEqual([]);
+    }
+  });
+});
+
+describe("release.yml's verify-dmg and publish (task 6.27)", () => {
+  const release = "release.yml";
+
+  it("publish starts after good builds and a good .dmg check", () => {
+    expect(starts(release, "publish")).toBe(true);
+  });
+
+  it.each(BUILDS.flatMap((build) => BUILD_ENDS.map((result) => [build, result] as const)))(
+    "publish does not start when the %s build ended in %s",
+    (build, result) => {
+      const ends = { build: buildCall({ [build]: result }) };
+      expect(starts(release, "verify-dmg", ends)).toBe(false);
+      expect(starts(release, "publish", ends)).toBe(false);
+    },
+  );
+
+  it.each(BUILD_ENDS)("publish does not start when verify-dmg ended in %s", (result) => {
+    expect(starts(release, "publish", { "verify-dmg": result })).toBe(false);
+  });
+
+  it("need every build, with no condition of their own", () => {
+    expect(job(release, "verify-dmg").needs).toBe("build");
+    expect(job(release, "publish").needs).toEqual(["build", "verify-dmg"]);
+    for (const name of ["verify-dmg", "publish"]) expect(job(release, name).if).toBeUndefined();
   });
 });

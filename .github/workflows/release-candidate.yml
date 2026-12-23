@@ -158,6 +158,7 @@ jobs:
 
   launch-windows:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
