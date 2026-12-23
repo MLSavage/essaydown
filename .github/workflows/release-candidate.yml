@@ -1,7 +1,9 @@
 # release-candidate.yml (task 6.1) — on a ci/** ref: build the four installers, install and launch
 # each one on its own system, and upload them as `installers` beside `SHA256SUMS.txt`. Publishes
 # nothing and creates no tag. A launch is proven by the marker file the started app writes once its
-# page has loaded (apps/desktop/src-tauri/src/launch_marker.rs, scripts/launch-smoke.sh).
+# page has loaded (apps/desktop/src-tauri/src/launch_marker.rs, scripts/launch-smoke.sh). Each
+# installed app is then started again to export a small essay to PDF with its own code and its own
+# pandoc and typst (export_check.rs, scripts/export-smoke.mjs), and poppler reads the PDF.
 name: Release candidate
 
 on:
@@ -31,6 +33,9 @@ jobs:
       - name: lipo -info (arm64 and x86_64)
         run: bash scripts/verify-dmg-arches.sh dist/*.dmg
 
+      - name: Install poppler-utils
+        run: brew install poppler
+
       - name: Install from the .dmg, run its sidecars, launch with `open`
         run: |
           set -e
@@ -47,49 +52,107 @@ jobs:
           pkill -f "$app/Contents/MacOS" || true
           exit "$status"
 
-  launch-linux:
+      - name: Export a PDF with the installed app
+        run: |
+          app="/Applications/Essay Down.app"
+          status=0
+          node scripts/export-smoke.mjs "$RUNNER_TEMP/export-dmg" open -n "$app" --args || status=$?
+          pkill -f "$app/Contents/MacOS" || true
+          exit "$status"
+
+  # The AppImage and the .deb each have a job, which runs even when another installer's build failed
+  # (DECISIONS #075); without its own installer the download fails.
+  launch-appimage:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
+      - name: Load pinned tool versions (docker/versions.env)
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
       - uses: actions/download-artifact@v4
         with:
-          name: installer-linux
+          name: installer-appimage
           path: dist
 
-      - name: Install a display server and FUSE 2
+      # No system WebKitGTK is installed here, so the AppImage cannot borrow one.
+      - name: Install a display server, FUSE 2 and poppler-utils
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth libfuse2
+          sudo apt-get install -y --no-install-recommends xvfb xauth libfuse2 poppler-utils
 
-      # Before the .deb, whose dependencies would put a system WebKitGTK where the AppImage could
-      # borrow it.
+      - name: pandoc and typst are the pinned files
+        run: |
+          set -e
+          node scripts/fetch-sidecars.ts
+          pinned=scripts/.cache/sidecars
+          bash scripts/verify-linux-tools.sh dist/*.AppImage \
+            "$pinned/pandoc-x86_64-unknown-linux-gnu" "$pinned/typst-x86_64-unknown-linux-gnu"
+
       - name: Launch the AppImage
         run: |
           set -e
           version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
           appimage="$(realpath dist/*.AppImage)"
           chmod +x "$appimage"
-          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract > /dev/null)
-          "$RUNNER_TEMP/squashfs-root/usr/bin/pandoc" --version | head -1
-          "$RUNNER_TEMP/squashfs-root/usr/bin/typst" --version
           xvfb-run -a bash scripts/launch-smoke.sh "$RUNNER_TEMP/marker-appimage" "$version" "$appimage"
 
-      # The .deb ships /usr/bin/pandoc, so dpkg refuses it beside a `pandoc` package (docs/INSTALL.md
-      # says so; docs/V1.1-BACKLOG.md). The runner image may carry one; it is removed here.
-      - name: Install the .deb and launch it
+      - name: Export a PDF with the AppImage
+        run: xvfb-run -a node scripts/export-smoke.mjs "$RUNNER_TEMP/export-appimage" "$(realpath dist/*.AppImage)"
+
+  launch-deb:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned tool versions (docker/versions.env)
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-deb
+          path: dist
+
+      - name: pandoc and typst are the pinned files
+        run: |
+          set -e
+          node scripts/fetch-sidecars.ts
+          pinned=scripts/.cache/sidecars
+          bash scripts/verify-linux-tools.sh dist/*.deb \
+            "$pinned/pandoc-x86_64-unknown-linux-gnu" "$pinned/typst-x86_64-unknown-linux-gnu"
+
+      # The distribution's pandoc comes first and stays: the .deb must install beside it.
+      - name: Install a display server, poppler-utils, the system's pandoc, then the .deb
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth poppler-utils pandoc
+          sudo apt-get install -y "$(realpath dist/*.deb)"
+          dpkg -S /usr/bin/pandoc | grep '^pandoc:'
+          /usr/bin/pandoc --version | head -1
+          "/usr/lib/Essay Down/tools/pandoc" --version | head -1
+          "/usr/lib/Essay Down/tools/typst" --version
+
+      - name: Launch the installed app
         run: |
           set -e
           version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
-          if dpkg -s pandoc > /dev/null 2>&1; then
-            echo "::warning::removing this runner's pandoc package, which the .deb conflicts with"
-            sudo apt-get remove -y pandoc
-          fi
-          sudo apt-get install -y "$(realpath dist/*.deb)"
-          /usr/bin/pandoc --version | head -1
-          /usr/bin/typst --version
           xvfb-run -a bash scripts/launch-smoke.sh "$RUNNER_TEMP/marker-deb" "$version" /usr/bin/desktop
+
+      - name: Export a PDF with the installed app
+        run: xvfb-run -a node scripts/export-smoke.mjs "$RUNNER_TEMP/export-deb" /usr/bin/desktop
 
   launch-windows:
     needs: build
@@ -101,6 +164,10 @@ jobs:
         with:
           name: installer-windows
           path: dist
+
+      - name: Install poppler-utils
+        shell: bash
+        run: choco install poppler --yes --no-progress
 
       - name: Install the .msi with msiexec /qn and launch it
         shell: pwsh
@@ -130,6 +197,12 @@ jobs:
           $found = if (Test-Path $marker) { Get-Content $marker -Raw } else { '' }
           if ($found -ne $version) { throw "expected a launch marker holding $version, found '$found'" }
           "launched and wrote its marker ($found)"
+
+      - name: Export a PDF with the installed app
+        shell: pwsh
+        run: |
+          node scripts/export-smoke.mjs (Join-Path $env:RUNNER_TEMP 'export-msi') (Join-Path $env:ProgramFiles 'Essay Down/desktop.exe')
+          exit $LASTEXITCODE
 
   # Runs whatever the launch jobs found, so a failed launch still leaves the installers to read;
   # the run's conclusion is still a failure.

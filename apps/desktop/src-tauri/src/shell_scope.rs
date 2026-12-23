@@ -1,6 +1,6 @@
 //! No production code: `capabilities/default.json` (task 4.2) granted a `shell:allow-spawn` scope
 //! here, meant as "the only thing that can invoke either sidecar" (DECISIONS #review-4-r0 S3); it
-//! never was — `export.rs`'s own Rust-side `ShellExt::sidecar`/`Command::spawn` route to `pandoc`
+//! never was — `export.rs`'s own Rust-side `ShellExt::command`/`Command::spawn` route to `pandoc`
 //! and `typst` never consulted it at all (confirmed by reading the installed `tauri-plugin-shell`
 //! 2.3.6 crate), and no `@tauri-apps/plugin-shell` import exists under `apps/desktop/src` for the
 //! frontend to reach the webview-facing `plugin:shell|spawn` IPC command the scope actually

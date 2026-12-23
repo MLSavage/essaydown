@@ -11,7 +11,7 @@ use tauri_plugin_fs::FsExt;
 
 use crate::coach_key::{has_coach_key_with, BackendStatus, CoachKeyState, HasCoachKeyResult, ENV_VAR};
 use crate::export::{self, ExportError, ExportOutcome};
-use crate::title_probe;
+use crate::{title_probe, tools};
 use crate::settings::{read_settings_at, write_settings_at, SettingsError};
 use crate::workspace::{
     self, delete_to_trash_at, read_doc_at, read_sidecar_at, save_image_at, set_sidecar_aside_at,
@@ -248,14 +248,10 @@ pub async fn export<R: tauri::Runtime>(
     export::reject_overwriting_source(&resolved_out_path, &resolved_path)?;
     // `--pdf-engine=typst` stays the literal bare name (task 4.18, DECISIONS #064; lessons [4.17]):
     // pandoc's typst builder keys its media-placement rule on that exact string, so the fix instead
-    // makes the spawned pandoc's own `PATH` resolve the name to the sidecar tauri-plugin-shell
-    // placed beside this binary, ahead of anything the GUI's inherited `PATH` would otherwise find.
-    let exe_dir = tauri::utils::platform::current_exe()
-        .map_err(|e| ExportError::Spawn(e.to_string()))?
-        .parent()
-        .ok_or_else(|| ExportError::Spawn("the running executable has no parent directory".to_string()))?
-        .to_path_buf();
-    let path_env = export::pandoc_path_env(&exe_dir, std::env::var_os("PATH").as_deref())
+    // makes the spawned pandoc's own `PATH` resolve the name to the typst this app ships, ahead of
+    // anything the GUI's inherited `PATH` would otherwise find.
+    let tools = tools::folder(&app).map_err(ExportError::Spawn)?;
+    let path_env = export::pandoc_path_env(&tools, std::env::var_os("PATH").as_deref())
         .map_err(|e| ExportError::Spawn(e.to_string()))?;
     let probe = title_probe::command(&app, &root, &path_env);
     let request = export::ExportRequest {

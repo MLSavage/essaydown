@@ -1,4 +1,4 @@
-//! `export` (PRD §6.4, task 4.3): spawns the `pandoc` sidecar, feeding the document over stdin
+//! `export` (PRD §6.4, task 4.3): spawns the bundled `pandoc` (`tools.rs`), feeding the document over stdin
 //! (never a positional file argument — the frontend may hold edits the saved file does not), and
 //! streams stderr to the frontend as it arrives (`export_process.rs` owns the process). `packages/export/src/index.ts` is the argument
 //! builders' own home (PRD §4's package comment: "spawning is in src-tauri"); this module mirrors
@@ -7,15 +7,15 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_shell::ShellExt;
 
 use crate::export_process::{folder_is_writable, plain_path, remove_stale, search_path, Exports};
 use crate::title_probe::{read_title, TitleRead};
+use crate::tools;
 use crate::workspace::WorkspaceError;
 
 /// `fs:changed`'s sibling for export: one event per stderr line pandoc writes, in order.
@@ -101,7 +101,7 @@ pub(crate) fn resource_dir_of(relative_doc_path: &str) -> String {
 /// digits or `_` (`^[a-z][a-z0-9_]*$`), checked here in Rust terms because the capability file and
 /// the TypeScript package cannot share code across either boundary. Called before any path
 /// resolution or spawn (DECISIONS #review-4-r0 S3): the capability scope that used to be this
-/// value's only gate never applied to `export`'s own Rust-side `ShellExt::sidecar`/`Command::spawn`
+/// value's only gate never applied to `export`'s own Rust-side `Command::spawn`
 /// route (`shell_scope.rs`'s module comment), so a format reaching this function unchecked would
 /// reach `pandoc -t <format>` — which, for an extension pandoc reads as a custom-writer suffix
 /// (`.lua`), loads and runs arbitrary Lua from the workspace.
@@ -221,48 +221,18 @@ pub(crate) fn pandoc_args(resource_dir: &str, out_path: &str, format: &str, titl
     args
 }
 
-/// The `typst` sidecar's absolute path, beside whichever binary is actually running — mirroring
-/// exactly how the installed tauri-plugin-shell 2.3.6 resolves `shell().sidecar("pandoc")`
-/// (`relative_command_path`, `src/process/mod.rs` in the cargo registry): `exe_dir` is the running
-/// executable's own parent directory (the caller's `tauri::utils::platform::current_exe()?`'s
-/// parent), bumped up one level when it is named `deps` (`cargo test`'s own layout), then joined
-/// with `typst` (`typst.exe` under `cfg(windows)`, mirroring that function's own extension rule).
-/// `--pdf-engine=typst` stays the bare name (see `pandoc_args`), so pandoc resolves it by a `PATH`
-/// lookup on that name alone: the file this function points at must be named exactly `typst`
-/// (`typst.exe` on Windows), never anything else, or the lookup misses it — Michael's condition
-/// (the extracted `.deb`'s sidecar layout) is this function's own correctness, not a separate rule.
-pub(crate) fn typst_sidecar_path(exe_dir: &Path) -> PathBuf {
-    let base_dir = if exe_dir.ends_with("deps") {
-        exe_dir.parent().unwrap_or(exe_dir)
-    } else {
-        exe_dir
-    };
-    #[cfg(windows)]
-    {
-        let mut path = base_dir.join("typst");
-        path.as_mut_os_string().push(".exe");
-        path
-    }
-    #[cfg(not(windows))]
-    base_dir.join("typst")
-}
-
-/// The `PATH` the spawned `pandoc` child should see: `typst_sidecar_path(exe_dir)`'s own directory
-/// first, then every entry of `inherited` in order. Pandoc spawns `--pdf-engine=typst` as a plain
-/// process using *its own* environment (`getEnvironment`, upstream `PDF.hs`/`Process.hs`; GHC's
+/// The `PATH` the spawned `pandoc` child should see: `tools`, the folder of the bundled typst
+/// (`tools::folder`), first, then every entry of `inherited` in order. Pandoc spawns
+/// `--pdf-engine=typst` as a plain process using *its own* environment (`getEnvironment`, upstream `PDF.hs`/`Process.hs`; GHC's
 /// `process` passes that straight to `posix_spawnp`), so overriding the child's `PATH` — not the
-/// argument's text — is what makes the literal bare name in `pandoc_args` resolve to the sidecar
-/// ahead of any shadowing `typst` the inherited `PATH` might otherwise have found first (lessons
+/// argument's text — is what makes the literal bare name in `pandoc_args` resolve to the bundled
+/// typst ahead of any shadowing `typst` the inherited `PATH` might otherwise have found first (lessons
 /// [4.17]). `std::env::join_paths` errs when an entry contains the platform's own separator.
 pub(crate) fn pandoc_path_env(
-    exe_dir: &Path,
+    tools: &Path,
     inherited: Option<&OsStr>,
 ) -> Result<OsString, std::env::JoinPathsError> {
-    let sidecar_dir = typst_sidecar_path(exe_dir)
-        .parent()
-        .unwrap_or(exe_dir)
-        .to_path_buf();
-    let mut entries = vec![sidecar_dir];
+    let mut entries = vec![tools.to_path_buf()];
     if let Some(inherited) = inherited {
         entries.extend(std::env::split_paths(inherited));
     }
@@ -338,9 +308,9 @@ pub(crate) async fn probe_and_export<R: Runtime>(
     run_pandoc(app, request.root, request.out_path, &args, request.contents, request.path_env, temp).await
 }
 
-/// Runs the `pandoc` sidecar on `args`, with `path_env` (`pandoc_path_env`'s result) as its own
+/// Runs the bundled pandoc on `args`, with `path_env` (`pandoc_path_env`'s result) as its own
 /// `PATH` — the only way the literal `--pdf-engine=typst` argument in `args` can resolve to the
-/// sidecar rather than a shadowing `typst` elsewhere on the inherited `PATH`. With `temp`, it runs in
+/// bundled typst rather than a shadowing `typst` elsewhere on the inherited `PATH`. With `temp`, it runs in
 /// a fresh folder there and every path in `args` is absolute; without, it runs at `root`, and every
 /// relative argument resolves against the workspace root.
 pub(crate) async fn run_pandoc<R: Runtime>(
@@ -352,8 +322,8 @@ pub(crate) async fn run_pandoc<R: Runtime>(
     path_env: &OsStr,
     temp: Option<&Path>,
 ) -> Result<ExportOutcome, ExportError> {
-    let sidecar = app.shell().sidecar("pandoc").map_err(|e| ExportError::Spawn(e.to_string()))?;
-    let command = sidecar.args(args).current_dir(root).env("PATH", path_env).into();
+    let pandoc = tools::pandoc(app).map_err(ExportError::Spawn)?;
+    let command = pandoc.args(args).current_dir(root).env("PATH", path_env).into();
     run_command(app, command, out_path, contents, temp).await
 }
 
@@ -424,6 +394,7 @@ pub(crate) fn close_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn resource_dir_of_root_level_document_is_dot() {
@@ -521,9 +492,9 @@ mod tests {
     /// the one it could not inline, but neither changes the exit code nor the stderr text).
     /// `run_pandoc` is reached directly here (no IPC layer; `commands.rs` is out of this task's
     /// scope) through the crate's own real `configure`/`context`, so the sidecar this container's
-    /// `pnpm assemble-sidecars` step placed beside the test binary is the one that actually runs
+    /// `pnpm assemble-sidecars` step made for the test binary is the one that actually runs
     /// (lesson [4.23]); `typst` need not resolve at all (`--pdf-engine` is inert for a non-PDF
-    /// writer, confirmed empirically), so `pandoc_path_env`'s `exe_dir` here is a placeholder.
+    /// writer, confirmed empirically), so `pandoc_path_env`'s folder here is a placeholder.
     #[test]
     fn run_pandoc_of_an_html_document_with_a_dangling_image_returns_the_warning_not_an_error() {
         let app = crate::configure(tauri::test::mock_builder())
@@ -573,93 +544,37 @@ mod tests {
     }
 
     #[test]
-    fn typst_sidecar_path_dev_layout_is_beside_the_debug_binary() {
-        let exe_dir = Path::new("/work/target/debug");
-        let path = typst_sidecar_path(exe_dir);
-        assert_eq!(path.file_stem().unwrap(), "typst");
-        #[cfg(windows)]
-        assert_eq!(path.file_name().unwrap(), "typst.exe");
-        #[cfg(not(windows))]
-        assert_eq!(path.file_name().unwrap(), "typst");
-        assert_eq!(path.parent().unwrap(), exe_dir);
-    }
-
-    #[test]
-    fn typst_sidecar_path_cargo_test_deps_layout_goes_up_one_level() {
-        let exe_dir = Path::new("/work/target/debug/deps");
-        let path = typst_sidecar_path(exe_dir);
-        assert_eq!(path.file_stem().unwrap(), "typst");
-        #[cfg(windows)]
-        assert_eq!(path.file_name().unwrap(), "typst.exe");
-        #[cfg(not(windows))]
-        assert_eq!(path.file_name().unwrap(), "typst");
-        assert_eq!(path.parent().unwrap(), Path::new("/work/target/debug"));
-    }
-
-    #[test]
-    fn typst_sidecar_path_macos_bundle_layout_is_beside_the_app_binary() {
-        let exe_dir = Path::new("/Applications/EssayDown.app/Contents/MacOS");
-        let path = typst_sidecar_path(exe_dir);
-        assert_eq!(path.file_stem().unwrap(), "typst");
-        #[cfg(windows)]
-        assert_eq!(path.file_name().unwrap(), "typst.exe");
-        #[cfg(not(windows))]
-        assert_eq!(path.file_name().unwrap(), "typst");
-        assert_eq!(path.parent().unwrap(), exe_dir);
-    }
-
-    #[test]
-    fn typst_sidecar_path_linux_package_layout_is_beside_the_installed_binary() {
-        let exe_dir = Path::new("/usr/bin");
-        let path = typst_sidecar_path(exe_dir);
-        assert_eq!(path.file_stem().unwrap(), "typst");
-        #[cfg(windows)]
-        assert_eq!(path.file_name().unwrap(), "typst.exe");
-        #[cfg(not(windows))]
-        assert_eq!(path.file_name().unwrap(), "typst");
-        assert_eq!(path.parent().unwrap(), exe_dir);
-    }
-
-    #[test]
-    fn pandoc_path_env_prepends_the_sidecar_directory_before_every_inherited_entry() {
-        let exe_dir = Path::new("/work/target/debug");
+    fn pandoc_path_env_prepends_the_tools_folder_before_every_inherited_entry() {
+        let tools = Path::new("/work/target/debug/tools");
         let shadow = PathBuf::from("/tmp/shadow");
         let other = PathBuf::from("/usr/bin");
         let inherited = std::env::join_paths([&shadow, &other]).unwrap();
-        let result = pandoc_path_env(exe_dir, Some(inherited.as_os_str())).unwrap();
+        let result = pandoc_path_env(tools, Some(inherited.as_os_str())).unwrap();
         let entries: Vec<PathBuf> = std::env::split_paths(&result).collect();
-        assert_eq!(entries[0], typst_sidecar_path(exe_dir).parent().unwrap());
+        assert_eq!(entries[0], tools);
         assert_eq!(&entries[1..], &[shadow, other]);
     }
 
     #[test]
     fn pandoc_path_env_with_no_inherited_path_has_exactly_one_entry() {
-        let exe_dir = Path::new("/work/target/debug");
-        let result = pandoc_path_env(exe_dir, None).unwrap();
+        let tools = Path::new("/work/target/debug/tools");
+        let result = pandoc_path_env(tools, None).unwrap();
         let entries: Vec<PathBuf> = std::env::split_paths(&result).collect();
-        assert_eq!(entries, vec![typst_sidecar_path(exe_dir).parent().unwrap().to_path_buf()]);
-    }
-
-    #[test]
-    fn pandoc_path_env_cargo_test_deps_layout_first_entry_is_debug_not_deps() {
-        let exe_dir = Path::new("/work/target/debug/deps");
-        let result = pandoc_path_env(exe_dir, None).unwrap();
-        let entries: Vec<PathBuf> = std::env::split_paths(&result).collect();
-        assert_eq!(entries[0], Path::new("/work/target/debug"));
+        assert_eq!(entries, vec![tools.to_path_buf()]);
     }
 
     #[test]
     #[cfg(unix)]
-    fn pandoc_path_env_errs_when_the_sidecar_directory_contains_the_path_list_separator() {
-        let exe_dir = Path::new("/work/weird:dir");
-        assert!(pandoc_path_env(exe_dir, None).is_err());
+    fn pandoc_path_env_errs_when_the_tools_folder_contains_the_path_list_separator() {
+        let tools = Path::new("/work/weird:dir");
+        assert!(pandoc_path_env(tools, None).is_err());
     }
 
     #[test]
     #[cfg(windows)]
-    fn pandoc_path_env_errs_when_the_sidecar_directory_contains_the_path_list_separator() {
-        let exe_dir = Path::new("/work/weird\"dir");
-        assert!(pandoc_path_env(exe_dir, None).is_err());
+    fn pandoc_path_env_errs_when_the_tools_folder_contains_the_path_list_separator() {
+        let tools = Path::new("/work/weird\"dir");
+        assert!(pandoc_path_env(tools, None).is_err());
     }
 
     #[test]
@@ -900,14 +815,14 @@ mod tests {
             ));
             std::fs::create_dir_all(&root).unwrap();
             let root = root.canonicalize().unwrap();
-            let exe = tauri::utils::platform::current_exe().unwrap();
-            let path_env = pandoc_path_env(exe.parent().unwrap(), std::env::var_os("PATH").as_deref()).unwrap();
+            let tools = tools::folder(app.handle()).unwrap();
+            let path_env = pandoc_path_env(&tools, std::env::var_os("PATH").as_deref()).unwrap();
             Injected { app, root, path_env }
         }
 
         fn pandoc(&self, args: &[&str]) -> Command {
-            let sidecar = self.app.handle().shell().sidecar("pandoc").unwrap();
-            sidecar.args(args).current_dir(&self.root).into()
+            let pandoc = tools::pandoc(self.app.handle()).unwrap();
+            pandoc.args(args).current_dir(&self.root).into()
         }
 
         /// Runs the injected probe through the read, the argv and the whole export, for both titles
@@ -1036,6 +951,7 @@ mod pdf_tests {
     use super::*;
     use crate::export_process::PREFIX;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::time::Instant;
 
     const ESSAY: &str = "# Essay\n\n![beside](beside.png)\n\n![from the root](assets/root.png)\n";
@@ -1068,13 +984,14 @@ mod pdf_tests {
             let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/markdown/assets/essay");
             std::fs::copy(images.join("pen-materials.png"), root.join("notes/beside.png")).unwrap();
             std::fs::copy(images.join("golden-age-advert.png"), root.join("assets/root.png")).unwrap();
-            let exe = tauri::utils::platform::current_exe().unwrap();
+            let app = crate::configure(tauri::test::mock_builder()).build(crate::context()).unwrap();
+            let tools = tools::folder(app.handle()).unwrap();
             Case {
-                app: crate::configure(tauri::test::mock_builder()).build(crate::context()).unwrap(),
+                app,
                 root: root.canonicalize().unwrap(),
                 temp: temp.canonicalize().unwrap(),
                 base,
-                path_env: pandoc_path_env(exe.parent().unwrap(), std::env::var_os("PATH").as_deref()).unwrap(),
+                path_env: pandoc_path_env(&tools, std::env::var_os("PATH").as_deref()).unwrap(),
             }
         }
 

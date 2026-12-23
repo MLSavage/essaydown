@@ -1,11 +1,12 @@
 // release.test.ts — task 6.1. The scripts the release workflows run: installer names and checksums
 // (scripts/installers.ts), the .dmg architecture check and the launch check (both run here against
-// stand-ins for hdiutil, lipo and the app), and what the two workflows and INSTALL.md must hold.
+// stand-ins for hdiutil, lipo and the app), the check of the Linux tools' bytes and the export check
+// (task 6.21, stand-ins for the installers, the app and poppler), and what the two workflows and INSTALL.md must hold.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collect, releaseName, writeSums } from "../scripts/installers.ts";
@@ -166,6 +167,110 @@ describe.skipIf(process.platform === "win32")("release shell scripts", () => {
     file("marker", "1.2.3");
     expect(launch("exit 0").status).toBe(1);
   });
+
+  /** verify-linux-tools.sh on an installer that unpacks to these tools. */
+  function verifyTools(kind: "AppImage" | "deb", tools: Record<string, string>, mode = "755") {
+    const make = ["pandoc", "typst"]
+      .filter((name) => name in tools)
+      .map((name) => `printf %s '${tools[name]}' > "$t/${name}"; chmod ${mode} "$t/${name}"`)
+      .join("\n");
+    const unpack = `t="$root/usr/lib/Essay Down/tools"\nmkdir -p "$t"\n${make}`;
+    // The AppImage unpacks itself where it is run; a .deb is unpacked by `dpkg-deb -x <deb> <dir>`.
+    program("bin/dpkg-deb", `[ "$1" = -x ] || exit 9\nroot="$3"\n${unpack}`);
+    const installer = program(`x.${kind}`, `[ "$1" = --appimage-extract ] || exit 9\nroot=squashfs-root\n${unpack}`);
+    return spawnSync(
+      "bash",
+      [join(root, "scripts/verify-linux-tools.sh"), installer, file("pinned/p", "PANDOC"), file("pinned/t", "TYPST")],
+      { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, encoding: "utf8" },
+    );
+  }
+
+  const pinned = { pandoc: "PANDOC", typst: "TYPST" };
+
+  describe.each(["AppImage", "deb"] as const)("the tools in a finished .%s", (kind) => {
+    it("pass when both are the pinned files", () => {
+      const result = verifyTools(kind, pinned);
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+    });
+
+    it.each(["pandoc", "typst"])("fail when %s was altered", (tool) => {
+      const result = verifyTools(kind, { ...pinned, [tool]: "ALTERED" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`not the pinned file: ${tool}`);
+    });
+
+    it.each(["pandoc", "typst"])("fail when %s is missing", (tool) => {
+      const tools: Record<string, string> = { ...pinned };
+      delete tools[tool];
+      const result = verifyTools(kind, tools);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`missing from the installer: ${tool}`);
+    });
+
+    it("fail when they are not executable", () => {
+      expect(verifyTools(kind, pinned, "644").stderr).toContain("not executable: pandoc");
+    });
+  });
+
+  /** export-smoke.mjs on an app with this body (`$2` is the folder), with stand-ins for poppler,
+   * pandoc and typst first on the PATH. */
+  function exportCheck(app: string, text = "Élan à Zürich One sentence the reader must find.", images = 1) {
+    program("bin/pandoc", "echo the system pandoc");
+    program("bin/typst", "echo the system typst");
+    program("bin/pdftotext", `echo "${text}"`);
+    const row = `echo "   1     0 image     300   200  rgb"\necho "   1     1 smask     300   200  gray"\n`;
+    program("bin/pdfimages", `echo header\necho ------\n${row.repeat(images)}`);
+    const result = spawnSync(
+      process.execPath,
+      [join(root, "scripts/export-smoke.mjs"), join(dir, "essay"), program("app", app)],
+      { env: { ...process.env, PATH: [join(dir, "bin"), process.env.PATH].join(delimiter), EXPORT_SECONDS: "3" }, encoding: "utf8" },
+    );
+    return { status: result.status, stderr: result.stderr, stdout: result.stdout };
+  }
+
+  const report = (text: string) => `[ "$1" = --export-check ] && printf '%s' '${text}' > "$2/export-check.txt"`;
+
+  it("passes an export whose PDF holds the title, the text and the image, and stops the app", () => {
+    const result = exportCheck(`[ -s "$2/essay.md" ] && [ -s "$2/pen.png" ] || exit 1\n${report("ok")}\nsleep 60`);
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("export-check.txt: ok");
+  });
+
+  it("gives the app a PATH with neither pandoc nor typst, and with everything else", () => {
+    const seen = `for t in pandoc typst pdftotext; do command -v $t >/dev/null && echo $t; done > "$2/seen"`;
+    expect(exportCheck(`${seen}\n${report("ok")}`).status).toBe(0);
+    expect(readFileSync(join(dir, "essay/seen"), "utf8")).toBe("pdftotext\n");
+  });
+
+  it("fails and prints the app's error", () => {
+    const result = exportCheck(report("Spawn:No such file or directory"));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("export-check.txt: Spawn:No such file or directory");
+  });
+
+  it("fails an app that writes no report", () => {
+    expect(exportCheck("exit 0").stderr).toContain("no export-check.txt after 3 seconds");
+  });
+
+  it("fails a PDF without the title, the text or exactly one image", () => {
+    const refused = (text?: string, images?: number) => {
+      rmSync(join(dir, "essay"), { recursive: true, force: true });
+      return exportCheck(report("ok"), text, images).stderr;
+    };
+    expect(refused("One sentence the reader must find.")).toContain('does not hold "Élan à Zürich"');
+    expect(refused("Élan à Zürich")).toContain('does not hold "One sentence');
+    expect(refused(undefined, 0)).toContain("found 0");
+    expect(refused(undefined, 2)).toContain("found 2");
+  });
+
+  it("does not use a folder that is already there", () => {
+    file("essay/essay.md", "mine");
+    expect(exportCheck(report("ok")).status).toBe(1);
+    expect(readFileSync(join(dir, "essay/essay.md"), "utf8")).toBe("mine");
+    expect(existsSync(join(dir, "essay/export-check.txt"))).toBe(false);
+  });
 });
 
 describe("release workflows", () => {
@@ -193,6 +298,37 @@ describe("release workflows", () => {
     expect(build).toContain("run: timeout 540 pnpm tauri build --bundles appimage\n");
   });
 
+  /** The jobs or steps of a workflow, by the line that starts them. */
+  const part = (text: string, start: string, end: RegExp) => {
+    const rest = text.split(start)[1] ?? "";
+    return rest.slice(0, rest.search(end) === -1 ? undefined : rest.search(end));
+  };
+  const job = (name: string) => part(candidate, `\n  ${name}:\n`, /\n {2}\S/);
+
+  it("build and test the AppImage and the .deb apart, so one failure does not hide the other", () => {
+    const appimage = part(build, "- name: Build the AppImage (Linux)", /\n\n/);
+    expect(appimage).toContain("!cancelled()");
+    for (const kind of ["deb", "appimage"]) {
+      expect(build).toContain(`name: installer-${kind}\n`);
+      const text = job(`launch-${kind}`);
+      expect(text).toContain("if: ${{ !cancelled() }}");
+      expect(text).toContain(`name: installer-${kind}\n`);
+      expect(text).toContain("bash scripts/verify-linux-tools.sh dist/");
+    }
+  });
+
+  it.each(["macos", "appimage", "deb", "windows"])("export a PDF with the installed app (%s)", (name) => {
+    expect(job(`launch-${name}`)).toContain("node scripts/export-smoke.mjs ");
+    expect(job(`launch-${name}`)).toMatch(/install.* poppler/);
+  });
+
+  it("install the .deb beside the system's pandoc, which stays", () => {
+    const text = job("launch-deb");
+    expect(text.indexOf("poppler-utils pandoc\n")).toBeGreaterThan(0);
+    expect(text.indexOf("poppler-utils pandoc\n")).toBeLessThan(text.indexOf("dist/*.deb)"));
+    expect(text).not.toContain("apt-get remove");
+  });
+
   it("check the finished .dmg's architectures", () => {
     expect(candidate).toContain("bash scripts/verify-dmg-arches.sh dist/*.dmg");
     expect(release).toContain("bash scripts/verify-dmg-arches.sh dist/*.dmg");
@@ -210,6 +346,10 @@ describe("docs/INSTALL.md", () => {
   it("tells Windows testers to uninstall before a newer test build and before the release", () => {
     expect(text).toContain("uninstall an earlier test build before you install a newer one");
     expect(text).toContain("uninstall any test build before you install the 0.1.0 release");
+  });
+
+  it("no longer says the .deb conflicts with the system's pandoc", () => {
+    expect(text).not.toContain("/usr/bin/pandoc");
   });
 
   it.each(["xattr -dr com.apple.quarantine", "SmartScreen", "sudo pacman -S fuse2"])("holds %s", (note) => {

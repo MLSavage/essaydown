@@ -45,7 +45,7 @@ tauri-plugin-persisted-scope = { version = "2", features = ["protocol-asset"] }
 # The file tree sidebar's "Open Folder" native folder picker (PRD §4 Rust crates row).
 tauri-plugin-dialog = "2"
 # `export`'s pandoc/typst sidecars (PRD §4 Rust crates row, §6.4 `export`; task 4.2, corrected by
-# task 4.23): `export.rs`'s own Rust-side `ShellExt::sidecar`/`Command::spawn` route invokes both
+# task 4.23): `export.rs`'s own Rust-side `ShellExt::command`/`Command::spawn` route invokes both
 # sidecars directly and consults no capability scope at all; `export`'s own `format`/`out_path`
 # checks are what guard that route (DECISIONS #review-4-r0 S3), and `plugin:shell|spawn` — the
 # webview-facing IPC command the capabilities file actually gated — is denied outright, since no

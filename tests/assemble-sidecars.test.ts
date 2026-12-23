@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { assembleSidecars, lipoCreate } from "../scripts/assemble-sidecars.ts";
+import { assembleLinuxTools, assembleSidecars, lipoCreate } from "../scripts/assemble-sidecars.ts";
 import { loadLock, type Runner } from "../scripts/fetch-sidecars.ts";
 
 const lockPath = join(import.meta.dirname, "..", "scripts", "sidecars.lock.json");
@@ -159,6 +159,26 @@ describe("assembleSidecars", () => {
     const cacheDir = scratch();
     const outDir = scratch();
     expect(() => assembleWithFakeLipo(cacheDir, outDir)).toThrow(/pnpm fetch-sidecars/);
+  });
+});
+
+describe("assembleLinuxTools", () => {
+  it.each([
+    ["x64", "x86_64"],
+    ["arm64", "aarch64"],
+  ])("on %s copies the %s pair under the plain names, unchanged and executable", (arch, cpu) => {
+    const toolsDir = join(scratch(), "tools");
+    assembleLinuxTools(fakeCache(), toolsDir, arch);
+    expect(readdirSync(toolsDir).sort()).toEqual(["pandoc", "typst"]);
+    for (const tool of ["pandoc", "typst"]) {
+      const dest = join(toolsDir, tool);
+      expect(readFileSync(dest, "utf8")).toBe(`fake-binary:${tool}-${cpu}-unknown-linux-gnu`);
+      expectExecutable(dest);
+    }
+  });
+
+  it("refuses an architecture with no pinned pair", () => {
+    expect(() => assembleLinuxTools(fakeCache(), scratch(), "riscv64")).toThrow("riscv64");
   });
 });
 

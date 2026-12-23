@@ -29,6 +29,11 @@
 // the universal files stay what `lipo -info` reads. `lipo` reaches the host only through the
 // injected `Runner` (default `spawnSync`), and every chmod goes through `makeExecutable` (a no-op on
 // win32), so no unit test runs the host's own `lipo`.
+//
+// Task 6.21: Linux ships the tools as resources, not `externalBin` (tauri.linux.conf.json), and a
+// resource has no target-triple rule, so on a Linux host the pair for this machine's architecture is
+// also copied, under the plain names, into src-tauri/tools/ (gitignored). One config then serves
+// both architectures.
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,6 +78,22 @@ export function lipoCreate(
   }
   makeExecutable(outPath, platform);
   return { tool, outPath, usedRealLipo: true };
+}
+
+/** Copies the Linux pair for `arch` (Node's name) into `toolsDir` as `pandoc` and `typst`. */
+export function assembleLinuxTools(
+  cacheDir: string,
+  toolsDir: string,
+  arch: string = process.arch,
+): void {
+  const cpu = { x64: "x86_64", arm64: "aarch64" }[arch];
+  if (cpu === undefined) throw new Error(`no Linux sidecars for this architecture: ${arch}`);
+  mkdirSync(toolsDir, { recursive: true });
+  for (const tool of ["pandoc", "typst"]) {
+    const dest = join(toolsDir, tool);
+    copyFileSync(join(cacheDir, `${tool}-${cpu}-unknown-linux-gnu`), dest);
+    makeExecutable(dest);
+  }
 }
 
 export function assembleSidecars(opts: {
@@ -128,6 +149,7 @@ async function main(): Promise<void> {
   const lockPath = flag("--lock", join(HERE, "sidecars.lock.json"));
   const cacheDir = flag("--cache", join(HERE, ".cache/sidecars"));
   const outDir = flag("--out", join(HERE, "..", "apps/desktop/src-tauri/binaries"));
+  const toolsDir = flag("--tools", join(HERE, "..", "apps/desktop/src-tauri/tools"));
   const results = assembleSidecars({ lockPath, cacheDir, outDir });
   console.log(
     `assemble-sidecars: 6 distributables written to ${outDir} (plus the dev entries and macOS slices under their own target names)`,
@@ -136,6 +158,10 @@ async function main(): Promise<void> {
     console.log(
       `assemble-sidecars: ${r.tool} universal binary ${r.usedRealLipo ? "lipo-combined" : "single-slice stand-in (no lipo on PATH)"} at ${r.outPath}`,
     );
+  }
+  if (process.platform === "linux") {
+    assembleLinuxTools(cacheDir, toolsDir);
+    console.log(`assemble-sidecars: this machine's pandoc and typst written to ${toolsDir}`);
   }
 }
 

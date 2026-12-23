@@ -11,14 +11,19 @@ const FLAG: &str = "--launch-marker";
 
 /// The path after the first `--launch-marker` in `args`, if there is one.
 pub(crate) fn path_from_args(args: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
+    path_after(FLAG, args)
+}
+
+/// The path after the first `flag` in `args`, if there is one.
+pub(crate) fn path_after(flag: &str, args: impl IntoIterator<Item = OsString>) -> Option<PathBuf> {
     let mut args = args.into_iter();
-    args.find(|arg| arg == FLAG)?;
+    args.find(|arg| arg == flag)?;
     args.next().filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
-/// Creates `path` holding `version`; fails if anything is already there.
-pub(crate) fn write(path: &Path, version: &str) -> io::Result<()> {
-    OpenOptions::new().write(true).create_new(true).open(path)?.write_all(version.as_bytes())
+/// Creates `path` holding `text` (the version, for the marker); fails if anything is already there.
+pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(path)?.write_all(text.as_bytes())
 }
 
 #[cfg(test)]

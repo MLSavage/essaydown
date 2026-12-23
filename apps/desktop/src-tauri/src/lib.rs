@@ -1,12 +1,14 @@
 mod coach_key;
 mod commands;
 mod export;
+mod export_check;
 mod export_process;
 mod launch_marker;
 mod menu;
 mod settings;
 mod shell_scope;
 mod title_probe;
+mod tools;
 mod watch;
 mod workspace;
 
@@ -121,6 +123,12 @@ pub fn run() {
         }),
         None => builder,
     };
+
+    // The release workflow's proof that an installed build can export (`export_check.rs`).
+    let builder = builder.setup(|app| {
+        export_check::start(app.handle(), std::env::args_os());
+        Ok(())
+    });
 
     builder
         .run(context())

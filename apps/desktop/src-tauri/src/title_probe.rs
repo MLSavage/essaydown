@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tauri::{AppHandle, Runtime};
-use tauri_plugin_shell::ShellExt;
+
+use crate::tools;
 
 /// How long the probe may run before it is killed. A real essay takes well under a second; the rest
 /// is room for a slow first start of a large binary (a virus scanner, a cold disk).
@@ -41,12 +42,12 @@ pub(crate) enum TitleRead {
     Unknown,
 }
 
-/// The probe's command: the `pandoc` sidecar, in the export's own directory and environment. It is a
+/// The probe's command: the bundled pandoc, in the export's own directory and environment. It is a
 /// `std` command, not the shell plugin's, because that one closes stdin only by dropping the handle
 /// that can also kill the process.
 pub(crate) fn command<R: Runtime>(app: &AppHandle<R>, root: &Path, path_env: &OsStr) -> Option<Command> {
-    let sidecar = app.shell().sidecar("pandoc").ok()?;
-    Some(sidecar.args(["-f", "gfm", "-t", "json"]).current_dir(root).env("PATH", path_env).into())
+    let pandoc = tools::pandoc(app).ok()?;
+    Some(pandoc.args(["-f", "gfm", "-t", "json"]).current_dir(root).env("PATH", path_env).into())
 }
 
 /// Runs `command` on `contents` for at most `bound`. Blocking: call it off the async runtime.

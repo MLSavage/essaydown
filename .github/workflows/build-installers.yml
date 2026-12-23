@@ -1,7 +1,8 @@
 # build-installers.yml (task 6.1) — the four installers, built the same way for a release candidate
 # (release-candidate.yml) and for a release (release.yml), which both call this file and nothing
-# else to build. Each leg uploads `installer-<os>`, its files under their published names
-# (scripts/installers.ts). No build cache: a cached target/ would keep an earlier version's
+# else to build. Each installer is uploaded as `installer-<name>`, its file under its published name
+# (scripts/installers.ts). The AppImage and the .deb are built and uploaded apart, so that one that
+# fails does not hide the other (DECISIONS #075). No build cache: a cached target/ would keep an earlier version's
 # bundles. Tool versions come from docker/versions.env. Nothing is signed or notarised.
 name: Build installers
 
@@ -60,8 +61,10 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev file xdg-utils
 
       # The postinstall script fetches, verifies and assembles the pandoc and typst sidecars; on
-      # macOS it `lipo`s the two slices into the universal files.
+      # macOS it `lipo`s the two slices into the universal files; on Linux it puts this machine's pair
+      # where tauri.linux.conf.json's resources name it.
       - name: Install workspace dependencies and sidecars
+        id: install
         shell: bash
         run: pnpm install --frozen-lockfile
 
@@ -70,11 +73,13 @@ jobs:
         run: pnpm tauri build --target universal-apple-darwin --bundles dmg
 
       - name: Build the .deb (Linux)
+        id: deb
         if: runner.os == 'Linux'
         run: timeout 540 pnpm tauri build --bundles deb
 
       - name: Build the AppImage (Linux)
-        if: runner.os == 'Linux'
+        id: appimage
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.install.outcome == 'success' }}
         run: timeout 540 pnpm tauri build --bundles appimage
 
       - name: Build the .msi (Windows)
@@ -82,18 +87,45 @@ jobs:
         shell: bash
         run: pnpm tauri build --bundles msi
 
-      - name: Collect the installers under their published names
+      - name: Collect the installer under its published name (macOS, Windows)
+        if: runner.os != 'Linux'
         shell: bash
         run: |
           case "${RUNNER_OS}" in
             macOS) node scripts/installers.ts collect target/universal-apple-darwin/release/bundle dist dmg ;;
-            Linux) node scripts/installers.ts collect target/release/bundle dist appimage deb ;;
             Windows) node scripts/installers.ts collect target/release/bundle dist msi ;;
           esac
 
       - name: Upload installer-${{ matrix.name }}
+        if: runner.os != 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.name }}
           path: dist
+          if-no-files-found: error
+
+      - name: Collect the .deb under its published name
+        id: collect-deb
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
+        run: node scripts/installers.ts collect target/release/bundle dist-deb deb
+
+      - name: Upload installer-deb
+        if: ${{ !cancelled() && steps.collect-deb.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-deb
+          path: dist-deb
+          if-no-files-found: error
+
+      - name: Collect the AppImage under its published name
+        id: collect-appimage
+        if: ${{ !cancelled() && steps.appimage.outcome == 'success' }}
+        run: node scripts/installers.ts collect target/release/bundle dist-appimage appimage
+
+      - name: Upload installer-appimage
+        if: ${{ !cancelled() && steps.collect-appimage.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-appimage
+          path: dist-appimage
           if-no-files-found: error

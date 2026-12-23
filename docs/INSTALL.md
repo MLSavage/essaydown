@@ -62,8 +62,5 @@ An AppImage needs FUSE 2:
 sudo apt install ./Essay-Down_<version>_amd64.deb
 ```
 
-- The package puts its own pandoc and typst at `/usr/bin/pandoc` and `/usr/bin/typst`. It **cannot
-  be installed while your system's `pandoc` package is installed** (`trying to overwrite
-  '/usr/bin/pandoc'`). Use the AppImage instead, or remove that package first.
-- **Testers:** remove a test build (`sudo apt remove essay-down`) before you install the release.
-  The package manager counts `0.1.0` as older than `0.1.0-rc1`.
+**Testers:** remove a test build (`sudo apt remove essay-down`) before you install the release. The
+package manager counts `0.1.0` as older than `0.1.0-rc1`.

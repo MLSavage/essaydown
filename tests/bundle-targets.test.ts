@@ -1,7 +1,8 @@
 // bundle-targets.test.ts — task 6.15. `tauri build` makes the installers this list names (those the
 // host can build), so the list is PRD §4's packaging row (macOS `.dmg`, Linux `.AppImage` + `.deb`,
 // Windows `.msi`) plus `app`, which ci.yml's tauri-build job reads from `bundle/macos/*.app`.
-import { readFileSync } from "node:fs";
+// Since task 6.21 also where each system's bundle keeps pandoc and typst (DECISIONS #075).
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -20,5 +21,29 @@ describe("bundle targets", () => {
   it("leave out rpm and nsis", () => {
     expect(bundle.targets).not.toContain("rpm");
     expect(bundle.targets).not.toContain("nsis");
+  });
+});
+
+describe("the bundled pandoc and typst", () => {
+  const folder = join(root, "apps/desktop/src-tauri");
+  type Bundle = { externalBin?: string[]; resources?: string[] };
+  const bundleOf = (file: string) =>
+    (JSON.parse(readFileSync(join(folder, file), "utf8")) as { bundle: Bundle }).bundle;
+
+  it("are externalBin on macOS and Windows, whose config is tauri.conf.json alone", () => {
+    const { externalBin, resources } = bundleOf("tauri.conf.json");
+    expect(externalBin).toEqual(["binaries/pandoc", "binaries/typst"]);
+    expect(resources).toBeUndefined();
+    const platformFiles = readdirSync(folder).filter((name) =>
+      /^tauri\..+\.conf\.json$/.test(name),
+    );
+    expect(platformFiles).toEqual(["tauri.linux.conf.json"]);
+  });
+
+  // Tauri merges the file over tauri.conf.json by JSON Merge Patch: an array replaces an array.
+  it("are resources in one folder on Linux, and not externalBin", () => {
+    const { externalBin, resources } = bundleOf("tauri.linux.conf.json");
+    expect(externalBin).toEqual([]);
+    expect(resources).toEqual(["tools/pandoc", "tools/typst"]);
   });
 });
