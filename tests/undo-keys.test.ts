@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { keydownHandler } from "../packages/editor/node_modules/prosemirror-keymap";
 import { emptySidecar, format, parse } from "../packages/core/src/index.js";
 import { createDocumentStore, undoKeymap, type DocumentStore } from "../packages/editor/src/index.js";
@@ -197,26 +197,49 @@ describe.each(PLATFORMS)("the chord on %s", (_name, platform, mod, other) => {
   });
 });
 
-describe("one press never steps twice", () => {
-  /** The editor's own handler, as ProseMirror runs it: a handled key is prevented. */
-  function editor(store: DocumentStore): (event: Press) => void {
-    const handle = keydownHandler(undoKeymap(store));
-    return (event) => {
-      if (handle({} as never, event as never)) event.preventDefault();
-    };
+/**
+ * `keydownHandler` from a copy of prosemirror-keymap loaded with `navigator.platform` set to
+ * `platform`. The library reads it once, at load, to decide what `Mod-` means, so the statically
+ * imported copy answers for the host alone. A new URL is a new module to Node's loader
+ * (packages/editor/test/store.test.ts, `keymapOn`).
+ */
+async function keydownHandlerOn(platform: string): Promise<typeof keydownHandler> {
+  const url = new URL("../packages/editor/node_modules/prosemirror-keymap/dist/index.js", import.meta.url);
+  url.searchParams.set("platform", platform);
+  vi.stubGlobal("navigator", { platform });
+  try {
+    const library = (await import(/* @vite-ignore */ url.href)) as { keydownHandler: typeof keydownHandler };
+    return library.keydownHandler;
+  } finally {
+    vi.unstubAllGlobals();
   }
+}
 
-  it.each([
-    ["the editor", { tagName: "DIV", isContentEditable: true }],
-    ["a control inside the editor", { tagName: "BUTTON" }],
-  ] as const)("from %s, whose own keymap handled it", (_name, target) => {
-    const store = storeAtMiddle();
-    const page = new Page();
-    installUndoKeys(page.document, store, false);
-    page.press(target, { ctrlKey: true }, editor(store));
-    expect(text(store)).toBe(BEFORE);
-    page.press(target, { ctrlKey: true, shiftKey: true, key: "Z" }, editor(store));
-    expect(text(store)).toBe(MIDDLE);
+describe("one press never steps twice", () => {
+  describe.each(PLATFORMS)("on %s", (_name, platform, mod) => {
+    it.each([
+      ["the editor", { tagName: "DIV", isContentEditable: true }],
+      ["a control inside the editor", { tagName: "BUTTON" }],
+    ] as const)("from %s, whose own keymap handled it", async (_from, target) => {
+      const store = storeAtMiddle();
+      const page = new Page();
+      installUndoKeys(page.document, store, isMacPlatform(platform));
+      // The editor's own handler, as ProseMirror runs it: a handled key is prevented.
+      const handle = (await keydownHandlerOn(platform))(undoKeymap(store));
+      let handled = 0;
+      const editor = (event: Press): void => {
+        if (!handle({} as never, event as never)) return;
+        handled += 1;
+        event.preventDefault();
+      };
+      page.press(target, mod, editor);
+      expect(text(store)).toBe(BEFORE);
+      page.press(target, { ...mod, shiftKey: true, key: "Z" }, editor);
+      expect(text(store)).toBe(MIDDLE);
+      // A keymap that ignored the chord would leave the step to the app's listener, and from a
+      // control that reads the same as one step.
+      expect(handled).toBe(2);
+    });
   });
 
   it("with the listeners installed twice", () => {
