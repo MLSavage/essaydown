@@ -62,7 +62,7 @@ jobs:
 
       # The postinstall script fetches, verifies and assembles the pandoc and typst sidecars; on
       # macOS it `lipo`s the two slices into the universal files; on Linux it puts this machine's pair
-      # where tauri.linux.conf.json's resources name it.
+      # where tauri.linux.conf.json's two `files` lists name it.
       - name: Install workspace dependencies and sidecars
         id: install
         shell: bash

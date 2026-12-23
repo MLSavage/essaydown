@@ -30,8 +30,8 @@
 // injected `Runner` (default `spawnSync`), and every chmod goes through `makeExecutable` (a no-op on
 // win32), so no unit test runs the host's own `lipo`.
 //
-// Task 6.21: Linux ships the tools as resources, not `externalBin` (tauri.linux.conf.json), and a
-// resource has no target-triple rule, so on a Linux host the pair for this machine's architecture is
+// Tasks 6.21 and 6.25: Linux ships the tools through `bundle.linux.*.files`, not `externalBin`
+// (tauri.linux.conf.json), and those lists have no target-triple rule, so on a Linux host the pair for this machine's architecture is
 // also copied, under the plain names, into src-tauri/tools/ (gitignored). One config then serves
 // both architectures.
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";

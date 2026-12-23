@@ -81,11 +81,13 @@ jobs:
           name: installer-appimage
           path: dist
 
-      # No system WebKitGTK is installed here, so the AppImage cannot borrow one.
-      - name: Install a display server, FUSE 2 and poppler-utils
+      # No system WebKitGTK is installed here, so the AppImage cannot borrow one. linuxdeploy leaves
+      # libEGL and libGLESv2 to the desktop (the AppImage project's excludelist); this machine has
+      # neither, and without them the program does not start.
+      - name: Install a display server, FUSE 2, the graphics libraries and poppler-utils
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth libfuse2 poppler-utils
+          sudo apt-get install -y --no-install-recommends xvfb xauth libfuse2 libegl1 libgles2 poppler-utils
 
       - name: pandoc and typst are the pinned files
         run: |
@@ -142,8 +144,8 @@ jobs:
           sudo apt-get install -y "$(realpath dist/*.deb)"
           dpkg -S /usr/bin/pandoc | grep '^pandoc:'
           /usr/bin/pandoc --version | head -1
-          "/usr/lib/Essay Down/tools/pandoc" --version | head -1
-          "/usr/lib/Essay Down/tools/typst" --version
+          /usr/libexec/essay-down/pandoc --version | head -1
+          /usr/libexec/essay-down/typst --version
 
       - name: Launch the installed app
         run: |

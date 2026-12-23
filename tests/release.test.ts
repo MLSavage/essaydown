@@ -169,12 +169,12 @@ describe.skipIf(process.platform === "win32")("release shell scripts", () => {
   });
 
   /** verify-linux-tools.sh on an installer that unpacks to these tools. */
-  function verifyTools(kind: "AppImage" | "deb", tools: Record<string, string>, mode = "755") {
+  function verifyTools(kind: "AppImage" | "deb", tools: Record<string, string>, mode = "755", extra = "") {
     const make = ["pandoc", "typst"]
       .filter((name) => name in tools)
       .map((name) => `printf %s '${tools[name]}' > "$t/${name}"; chmod ${mode} "$t/${name}"`)
       .join("\n");
-    const unpack = `t="$root/usr/lib/Essay Down/tools"\nmkdir -p "$t"\n${make}`;
+    const unpack = `t="$root/usr/libexec/essay-down"\nmkdir -p "$t"\n${make}\n${extra}`;
     // The AppImage unpacks itself where it is run; a .deb is unpacked by `dpkg-deb -x <deb> <dir>`.
     program("bin/dpkg-deb", `[ "$1" = -x ] || exit 9\nroot="$3"\n${unpack}`);
     const installer = program(`x.${kind}`, `[ "$1" = --appimage-extract ] || exit 9\nroot=squashfs-root\n${unpack}`);
@@ -210,6 +210,18 @@ describe.skipIf(process.platform === "win32")("release shell scripts", () => {
 
     it("fail when they are not executable", () => {
       expect(verifyTools(kind, pinned, "644").stderr).toContain("not executable: pandoc");
+    });
+
+    it.each(["usr/bin/pandoc", "usr/lib/Essay Down/tools/typst"])("fail when %s is a second copy", (other) => {
+      const copy = `mkdir -p "$(dirname "$root/${other}")"\ncp "$t/${other.split("/").at(-1)}" "$root/${other}"`;
+      const result = verifyTools(kind, pinned, "755", copy);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("a second copy in the installer: ");
+      expect(result.stderr).toContain(other);
+    });
+
+    it("pass beside a folder of that name", () => {
+      expect(verifyTools(kind, pinned, "755", 'mkdir -p "$root/usr/share/doc/pandoc"').status).toBe(0);
     });
   });
 
@@ -320,6 +332,19 @@ describe("release workflows", () => {
   it.each(["macos", "appimage", "deb", "windows"])("export a PDF with the installed app (%s)", (name) => {
     expect(job(`launch-${name}`)).toContain("node scripts/export-smoke.mjs ");
     expect(job(`launch-${name}`)).toMatch(/install.* poppler/);
+  });
+
+  it("launch the AppImage with the graphics libraries it leaves to the desktop, and no WebKitGTK", () => {
+    const installs = (job("launch-appimage").match(/apt-get install(.*\\\n)*.*/g) ?? []).join("\n");
+    expect(installs).toMatch(/\slibegl1\s/);
+    expect(installs).toMatch(/\slibgles2\s/);
+    expect(installs).not.toMatch(/webkit/i);
+  });
+
+  it("run the .deb's own pandoc and typst from where it installs them", () => {
+    for (const tool of ["pandoc", "typst"]) {
+      expect(job("launch-deb")).toContain(`/usr/libexec/essay-down/${tool} --version`);
+    }
   });
 
   it("install the .deb beside the system's pandoc, which stays", () => {

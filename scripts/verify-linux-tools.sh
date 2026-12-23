@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# verify-linux-tools.sh <file.AppImage|file.deb> <pinned pandoc> <pinned typst> — task 6.21
-# (DECISIONS #075). Unpacks the finished installer and fails unless the pandoc and typst in the app's
-# own folder are byte-identical to the pinned files. An AppImage unpacks itself, so it must be one
-# this machine can run.
+# verify-linux-tools.sh <file.AppImage|file.deb> <pinned pandoc> <pinned typst> — tasks 6.21
+# and 6.25 (DECISIONS #075, #076). Unpacks the finished installer and fails unless the pandoc and
+# typst in the app's own folder are byte-identical to the pinned files, and there is no second copy
+# of either elsewhere. An AppImage unpacks itself, so it must be one this machine can run.
 set -euo pipefail
 
 installer="$(realpath "$1")"
@@ -27,9 +27,10 @@ case "$installer" in
     ;;
 esac
 
+folder="$root/usr/libexec/essay-down"
 fail=0
 check() {
-  local found="$root/usr/lib/Essay Down/tools/$1"
+  local found="$folder/$1"
   if [ ! -f "$found" ]; then
     echo "missing from the installer: $1" >&2
     fail=1
@@ -45,4 +46,10 @@ check() {
 }
 check pandoc "$pinned_pandoc"
 check typst "$pinned_typst"
+
+others="$(find "$root" \( -name pandoc -o -name typst \) ! -type d ! -path "$folder/pandoc" ! -path "$folder/typst")"
+if [ -n "$others" ]; then
+  echo "a second copy in the installer: $others" >&2
+  fail=1
+fi
 exit "$fail"
