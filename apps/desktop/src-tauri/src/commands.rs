@@ -3,6 +3,7 @@
 //! `reveal_in_folder`, 2.5's `watch_folder` and 6.12's `set_sidecar_aside`. Each is a thin adapter over `workspace`'s pure path-resolution and file-I/O
 //! functions, which carry all the logic cargo tests exercise directly.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -238,6 +239,23 @@ pub async fn export<R: tauri::Runtime>(
     contents: String,
     title: Option<String>,
 ) -> Result<ExportOutcome, ExportError> {
+    let lang = std::env::var_os("LANG");
+    export_with_lang(app, state, path, out_path, format, contents, title, lang).await
+}
+
+/// [`export`], given the app's own `LANG`, so a test can give one without setting it on its process.
+/// What each pandoc is then started with is `export::ChildEnv`'s rule.
+#[allow(clippy::too_many_arguments)]
+async fn export_with_lang<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, WorkspaceState>,
+    path: String,
+    out_path: String,
+    format: String,
+    contents: String,
+    title: Option<String>,
+    lang: Option<OsString>,
+) -> Result<ExportOutcome, ExportError> {
     export::validate_format(&format)?;
     if let Some(title) = &title {
         export::validate_title(title)?;
@@ -251,9 +269,10 @@ pub async fn export<R: tauri::Runtime>(
     // makes the spawned pandoc's own `PATH` resolve the name to the typst this app ships, ahead of
     // anything the GUI's inherited `PATH` would otherwise find.
     let tools = tools::folder(&app).map_err(ExportError::Spawn)?;
-    let path_env = export::pandoc_path_env(&tools, std::env::var_os("PATH").as_deref())
+    let search = export::pandoc_path_env(&tools, std::env::var_os("PATH").as_deref())
         .map_err(|e| ExportError::Spawn(e.to_string()))?;
-    let probe = title_probe::command(&app, &root, &path_env);
+    let env = export::ChildEnv { path: search, lang };
+    let probe = title_probe::command(&app, &root, &env);
     let request = export::ExportRequest {
         root: &root,
         path: &path,
@@ -261,7 +280,7 @@ pub async fn export<R: tauri::Runtime>(
         format: &format,
         contents: &contents,
         title: title.as_deref(),
-        path_env: &path_env,
+        env: &env,
         temp: &std::env::temp_dir(),
     };
     export::probe_and_export(&app, request, probe, title_probe::PROBE_BOUND).await
@@ -295,6 +314,8 @@ fn reveal(path: &Path) -> Result<(), WorkspaceError> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    use tauri::Manager;
 
     use crate::export::ExportError;
     use crate::workspace::WorkspaceError;
@@ -873,16 +894,16 @@ mod tests {
         assert!(output.status.success() && !text.contains("ERROR"), "{epub:?}: {text}");
     }
 
-    /// Every `dc:title` of an EPUB, as text.
-    fn dc_titles(epub: &std::path::Path) -> Vec<String> {
+    /// Every `dc:<name>` of an EPUB, as text.
+    fn dc_values(epub: &std::path::Path, name: &str) -> Vec<String> {
         let output = std::process::Command::new("unzip").arg("-p").arg(epub).arg("EPUB/content.opf").output().unwrap();
         String::from_utf8(output.stdout)
             .unwrap()
-            .split("<dc:title")
+            .split(&format!("<dc:{name}"))
             .skip(1)
             .map(|rest| {
                 let (_, text) = rest.split_once('>').unwrap();
-                let (text, _) = text.split_once("</dc:title>").unwrap();
+                let (text, _) = text.split_once(&format!("</dc:{name}>")).unwrap();
                 text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
             })
             .collect()
@@ -928,7 +949,7 @@ mod tests {
             });
             tauri::test::get_ipc_response(&webview, invoke_request("export", args))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(dc_titles(&root.join(name).join("o.epub")), *titles, "{name}");
+            assert_eq!(dc_values(&root.join(name).join("o.epub"), "title"), *titles, "{name}");
             assert_eq!(std::fs::read(&essay).unwrap(), contents.as_bytes(), "{name}: the essay changed");
         }
         // One Java start per row, a few at a time.
@@ -940,6 +961,57 @@ mod tests {
                 }
             });
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Task 6.22 on the real pandoc and epubcheck, through the command: the language an EPUB gets
+    /// under each `LANG`, with the title and the folder in accents. The `LANG` is given to the
+    /// command, never set here.
+    #[test]
+    fn an_epub_is_en_us_when_the_locale_names_no_language_and_keeps_any_real_one() {
+        const PLAIN: &str = "# Chapitre\n\nUn été.\n";
+        const GERMAN: &str = "---\ntitle: Über die Füße\nlang: de\n---\n\n# Kapitel\n\nText.\n";
+        const STEM: &str = "Été à Genève";
+        const ROWS: &[(&str, &str, &str, &str)] = &[
+            ("C.UTF-8", PLAIN, "en-US", STEM),
+            ("C", PLAIN, "en-US", STEM),
+            ("POSIX", PLAIN, "en-US", STEM),
+            ("fr_FR.UTF-8", PLAIN, "fr-FR", STEM),
+            ("C.UTF-8", GERMAN, "de", "Über die Füße"),
+        ];
+        let (app, webview) = test_app();
+        let root = open_test_workspace_with(&webview, &[]);
+        let epubs: Vec<PathBuf> = ROWS
+            .iter()
+            .enumerate()
+            .map(|(row, (lang, contents, language, title))| {
+                let folder = format!("écrits-{row}");
+                std::fs::create_dir(root.join(&folder)).unwrap();
+                std::fs::write(root.join(&folder).join(format!("{STEM}.md")), contents).unwrap();
+                let export = super::export_with_lang(
+                    app.handle().clone(),
+                    app.state(),
+                    format!("{folder}/{STEM}.md"),
+                    format!("{folder}/{STEM}.epub"),
+                    "epub".to_string(),
+                    contents.to_string(),
+                    None,
+                    Some(lang.into()),
+                );
+                tauri::async_runtime::block_on(export).unwrap_or_else(|error| panic!("{lang}: {error:?}"));
+                // The external readers get a plain name.
+                let epub = root.join(format!("{row}.epub"));
+                std::fs::rename(root.join(&folder).join(format!("{STEM}.epub")), &epub).unwrap();
+                assert_eq!(dc_values(&epub, "language"), [*language], "row {row}, {lang}");
+                assert_eq!(dc_values(&epub, "title"), [*title], "row {row}, {lang}");
+                epub
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for epub in &epubs {
+                scope.spawn(move || epubcheck(epub));
+            }
+        });
         let _ = std::fs::remove_dir_all(&root);
     }
 

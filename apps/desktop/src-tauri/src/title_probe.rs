@@ -4,7 +4,6 @@
 //! goes ahead as it did before the probe existed ([`TitleRead::Unknown`]). The one answer that stops
 //! an export is pandoc refusing the front matter, because the export itself would fail on it too.
 
-use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -13,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tauri::{AppHandle, Runtime};
 
+use crate::export::ChildEnv;
 use crate::tools;
 
 /// How long the probe may run before it is killed. A real essay takes well under a second; the rest
@@ -45,9 +45,11 @@ pub(crate) enum TitleRead {
 /// The probe's command: the bundled pandoc, in the export's own directory and environment. It is a
 /// `std` command, not the shell plugin's, because that one closes stdin only by dropping the handle
 /// that can also kill the process.
-pub(crate) fn command<R: Runtime>(app: &AppHandle<R>, root: &Path, path_env: &OsStr) -> Option<Command> {
+pub(crate) fn command<R: Runtime>(app: &AppHandle<R>, root: &Path, env: &ChildEnv) -> Option<Command> {
     let pandoc = tools::pandoc(app).ok()?;
-    Some(pandoc.args(["-f", "gfm", "-t", "json"]).current_dir(root).env("PATH", path_env).into())
+    let mut command: Command = pandoc.args(["-f", "gfm", "-t", "json"]).current_dir(root).into();
+    env.apply(&mut command);
+    Some(command)
 }
 
 /// Runs `command` on `contents` for at most `bound`. Blocking: call it off the async runtime.
@@ -181,6 +183,18 @@ fn push_text(value: &Value, text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The probe starts pandoc with the same environment the export does (task 6.22).
+    #[test]
+    fn the_probe_is_started_without_a_lang_that_names_no_language() {
+        let app = crate::configure(tauri::test::mock_builder()).build(crate::context()).unwrap();
+        for (given, passed) in [("C.UTF-8", None), ("fr_FR.UTF-8", Some("fr_FR.UTF-8"))] {
+            let env = ChildEnv { path: "tools".into(), lang: Some(given.into()) };
+            let command = command(app.handle(), Path::new("."), &env).unwrap();
+            let lang = command.get_envs().find(|(name, _)| *name == "LANG").map(|(_, value)| value);
+            assert_eq!(lang, Some(passed.map(std::ffi::OsStr::new)), "{given}");
+        }
+    }
 
     fn blocks(blocks: &str) -> Vec<u8> {
         format!(r#"{{"meta":{{"title":{{"t":"MetaBlocks","c":[{blocks}]}}}},"blocks":[]}}"#).into_bytes()

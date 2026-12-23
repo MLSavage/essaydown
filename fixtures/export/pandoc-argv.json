@@ -1,5 +1,5 @@
 {
-  "_note": "The argv of every export format, without and with a title. Read by the tests of both copies of the options, pandoc_args (apps/desktop/src-tauri/src/export.rs) and buildPandocArgs (packages/export/src/index.ts), so neither changes alone. langException is test-only (DECISIONS #065): no shipped argv has it.",
+  "_note": "The argv of every export format, without and with a title. Read by the tests of both copies of the options, pandoc_args (apps/desktop/src-tauri/src/export.rs) and buildPandocArgs (packages/export/src/index.ts), so neither changes alone. langException is test-only (DECISIONS #065), for the HTML export only: no shipped argv has it.",
   "resourceDir": "notes",
   "langException": ["--metadata", "lang=en"],
   "cases": [

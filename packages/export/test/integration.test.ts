@@ -25,11 +25,17 @@ import { buildPandocArgs, isMissingResourceWarning, outputPathFor, resourceDirFo
 const FIXTURES = fileURLToPath(new URL("../../../fixtures/markdown", import.meta.url));
 const FIXTURE_DOC = "essay-fixture.md";
 
-/** `lang` is not product (DECISIONS #065, Michael's answer): the HTML and EPUB legs below need it
- * only so this suite's own assertions do not depend on the container's `LANG` (pandoc 3.11's epub
- * writer derives `dc:language` from it when no `--metadata lang` is given, lesson [4.0]'s sibling
- * finding), so it is kept as one named test-only exception rather than sprinkled per leg. */
+/** `lang` is not product (DECISIONS #065, Michael's answer): pandoc gives an essay without one no
+ * `<html lang>`, which html-validate requires, so the HTML legs below add it as one named test-only
+ * exception. HTML only (task 6.22). */
 const LANG_EXCEPTION = ["--metadata", "lang=en"] as const;
+
+/** The EPUB legs below start pandoc themselves, without the app, so they keep a fixed `LANG`:
+ * pandoc's epub writer takes `dc:language` from it when the essay names no `lang`. What the app
+ * gives its own pandoc is the Rust test
+ * `a_lang_that_names_no_language_is_taken_away_and_any_other_is_passed_on`
+ * (apps/desktop/src-tauri/src/export.rs). */
+const EPUB_ENV: NodeJS.ProcessEnv = { ...process.env, LANG: "en_US.UTF-8" };
 
 it("LANG_EXCEPTION is the one export.rs's validation test adds (task 6.19)", () => {
   const table = JSON.parse(
@@ -296,18 +302,12 @@ describe("EPUB export of essay-fixture (task 4.4 acceptance)", () => {
     // The fixture itself has no front-matter `title` (DECISIONS #review-4-r0 U1), so `buildPandocArgs`
     // is given the document's own file stem as `title` — exactly what `export-sync.ts`'s
     // `exportDocument` computes from `readFrontMatter` finding no `title` key — and it appends the
-    // `--metadata title=…` tokens itself; `LANG_EXCEPTION` is the only other, test-only, addition.
+    // `--metadata title=…` tokens itself.
     // epubcheck's RSC-005 requires `dc:title` in the OPF, which pandoc's epub writer only emits from
     // an explicit title (the fixture has no H1 to infer one from either).
-    const args = [
-      ...buildPandocArgs({ resourceDir, outPath: join(dir, outPath), format: "epub", title: "essay-fixture" }),
-      ...LANG_EXCEPTION,
-    ];
+    const args = buildPandocArgs({ resourceDir, outPath: join(dir, outPath), format: "epub", title: "essay-fixture" });
     const source = readFileSync(`${FIXTURES}/${FIXTURE_DOC}`, "utf8");
-    // Run under a fixed, non-POSIX `LANG` (lesson [4.0]'s sibling finding: pandoc's epub writer
-    // derives `dc:language` from the process's own `LANG` when no `--metadata lang` is given) so
-    // this assertion never depends on the container's own locale, only on `args` itself.
-    const result = runPandoc(FIXTURES, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(FIXTURES, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -331,11 +331,11 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
     const dir = tempDir();
     const outPath = "has-title.epub";
     const target = { resourceDir: ".", outPath: join(dir, outPath), format: "epub" };
-    const args = [...buildPandocArgs(target), ...LANG_EXCEPTION];
+    const args = buildPandocArgs(target);
     expect(args.some((token) => token.startsWith("title="))).toBe(false);
 
     const source = "---\ntitle: My Own Title\n---\n\n# Heading\n\nBody text.\n";
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -349,11 +349,11 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
     const dir = tempDir();
     const outPath = "no-title.epub";
     const target = { resourceDir: ".", outPath: join(dir, outPath), format: "epub", title: "no-title" };
-    const args = [...buildPandocArgs(target), ...LANG_EXCEPTION];
+    const args = buildPandocArgs(target);
     expect(args).toContain("title=no-title");
 
     const source = "# Heading\n\nBody text.\n";
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -380,10 +380,10 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
     const dir = tempDir();
     const outPath = "no-title.epub";
     const target = { resourceDir: ".", outPath: join(dir, outPath), format: "epub", title: "no-title" };
-    const args = [...buildPandocArgs(target), ...LANG_EXCEPTION];
+    const args = buildPandocArgs(target);
     expect(args).toContain("title=no-title");
 
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -403,10 +403,10 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
     const dir = tempDir();
     const outPath = "own-title.epub";
     const target = { resourceDir: ".", outPath: join(dir, outPath), format: "epub" };
-    const args = [...buildPandocArgs(target), ...LANG_EXCEPTION];
+    const args = buildPandocArgs(target);
     expect(args.some((token) => token.startsWith("title="))).toBe(false);
 
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -436,10 +436,10 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
   ] as const)("%s gets the stem as its title token and passes epubcheck with dc:title the stem", (_name, source, outPath) => {
     const dir = tempDir();
     const target = { resourceDir: ".", outPath: join(dir, outPath), format: "epub", ...titleTargetFor(source, outPath) };
-    const args = [...buildPandocArgs(target), ...LANG_EXCEPTION];
+    const args = buildPandocArgs(target);
     expect(args).toContain("title=stem");
 
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -454,10 +454,10 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
     const outPath = "has-title.epub";
     const source = "---\ntitle: Real\ntags:\n- essay\n---\n\n# Heading\n\nBody text.\n";
     const target = { resourceDir: ".", outPath: join(dir, outPath), format: "epub", ...titleTargetFor(source, outPath) };
-    const args = [...buildPandocArgs(target), ...LANG_EXCEPTION];
+    const args = buildPandocArgs(target);
     expect(args.some((token) => token.startsWith("title="))).toBe(false);
 
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 
@@ -471,12 +471,9 @@ describe("front-matter title vs. the file-stem fallback (DECISIONS #review-4-r0 
     const dir = tempDir();
     const outPath = "astral-title.epub";
     const title = "essay plan 𝒳";
-    const args = [
-      ...buildPandocArgs({ resourceDir: ".", outPath: join(dir, outPath), format: "epub", title }),
-      ...LANG_EXCEPTION,
-    ];
+    const args = buildPandocArgs({ resourceDir: ".", outPath: join(dir, outPath), format: "epub", title });
     const source = "# Heading\n\nBody text.\n";
-    const result = runPandoc(dir, args, source, { ...process.env, LANG: "en_US.UTF-8" });
+    const result = runPandoc(dir, args, source, EPUB_ENV);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
 

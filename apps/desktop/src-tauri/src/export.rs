@@ -239,6 +239,33 @@ pub(crate) fn pandoc_path_env(
     std::env::join_paths(entries)
 }
 
+/// Whether `lang`, a `LANG` value, names no language: its part before the first `.` or `@` is
+/// empty, `C` or `POSIX` (task 6.22).
+fn names_no_language(lang: &OsStr) -> bool {
+    let language = lang.as_encoded_bytes().split(|byte| matches!(byte, b'.' | b'@')).next();
+    matches!(language, None | Some(b"" | b"C" | b"POSIX"))
+}
+
+/// What both pandoc processes the app starts, the title probe and the export, get for `PATH`
+/// (`pandoc_path_env`) and `LANG`; `lang` is the app's own.
+pub(crate) struct ChildEnv {
+    pub path: OsString,
+    pub lang: Option<OsString>,
+}
+
+impl ChildEnv {
+    /// pandoc 3.11's EPUB writer takes an essay's language from `LANG` up to its first `.` when the
+    /// essay names none, and writes `en-US` when `LANG` is not set; `C` is a tag epubcheck refuses.
+    /// So a `LANG` that names no language is taken away, never replaced, and any other is passed on.
+    pub(crate) fn apply(&self, command: &mut Command) {
+        command.env("PATH", &self.path);
+        match self.lang.as_deref().filter(|lang| !names_no_language(lang)) {
+            Some(lang) => command.env("LANG", lang),
+            None => command.env_remove("LANG"),
+        };
+    }
+}
+
 /// The title the export sends, from what pandoc reads in the essay (task 6.13). `sent` is the
 /// frontend's own guess, the rule before the probe; it is used only when the probe gave no answer.
 /// An unreadable front matter is the error here, before anything is written.
@@ -267,7 +294,7 @@ pub(crate) struct ExportRequest<'a> {
     pub format: &'a str,
     pub contents: &'a str,
     pub title: Option<&'a str>,
-    pub path_env: &'a OsStr,
+    pub env: &'a ChildEnv,
     /// Where a PDF export makes its working folder: the system's temporary folder.
     pub temp: &'a Path,
 }
@@ -305,11 +332,10 @@ pub(crate) async fn probe_and_export<R: Runtime>(
     };
     let title = title_to_send(read, request.path, request.title)?;
     let (args, temp) = route_of(&request, title.as_deref());
-    run_pandoc(app, request.root, request.out_path, &args, request.contents, request.path_env, temp).await
+    run_pandoc(app, request.root, request.out_path, &args, request.contents, request.env, temp).await
 }
 
-/// Runs the bundled pandoc on `args`, with `path_env` (`pandoc_path_env`'s result) as its own
-/// `PATH` — the only way the literal `--pdf-engine=typst` argument in `args` can resolve to the
+/// Runs the bundled pandoc on `args`, with `env` applied. Its `PATH` is the only way the literal `--pdf-engine=typst` argument in `args` can resolve to the
 /// bundled typst rather than a shadowing `typst` elsewhere on the inherited `PATH`. With `temp`, it runs in
 /// a fresh folder there and every path in `args` is absolute; without, it runs at `root`, and every
 /// relative argument resolves against the workspace root.
@@ -319,11 +345,12 @@ pub(crate) async fn run_pandoc<R: Runtime>(
     out_path: &str,
     args: &[String],
     contents: &str,
-    path_env: &OsStr,
+    env: &ChildEnv,
     temp: Option<&Path>,
 ) -> Result<ExportOutcome, ExportError> {
     let pandoc = tools::pandoc(app).map_err(ExportError::Spawn)?;
-    let command = pandoc.args(args).current_dir(root).env("PATH", path_env).into();
+    let mut command: Command = pandoc.args(args).current_dir(root).into();
+    env.apply(&mut command);
     run_command(app, command, out_path, contents, temp).await
 }
 
@@ -511,7 +538,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
 
-        let path_env = pandoc_path_env(Path::new("/work/target/debug"), std::env::var_os("PATH").as_deref()).unwrap();
+        let path = pandoc_path_env(Path::new("/work/target/debug"), std::env::var_os("PATH").as_deref()).unwrap();
+        let env = ChildEnv { path, lang: std::env::var_os("LANG") };
         let args = pandoc_args(".", "out.html", "html", None);
         let outcome = tauri::async_runtime::block_on(run_pandoc(
             app.handle(),
@@ -519,7 +547,7 @@ mod tests {
             "out.html",
             &args,
             "![alt](missing.png)\n",
-            &path_env,
+            &env,
             None,
         ))
         .expect("a missing image must warn, not fail the export");
@@ -541,6 +569,26 @@ mod tests {
     #[test]
     fn validate_title_rejects_an_empty_string() {
         assert!(matches!(validate_title(""), Err(ExportError::EmptyTitle)));
+    }
+
+    /// The rule of task 6.22, read off the command each pandoc is started from: `None` is `LANG`
+    /// taken away, `Some` the value the child is given.
+    #[test]
+    fn a_lang_that_names_no_language_is_taken_away_and_any_other_is_passed_on() {
+        let lang_of = |lang: Option<&str>| {
+            let env = ChildEnv { path: OsString::from("tools"), lang: lang.map(OsString::from) };
+            let mut command = Command::new("pandoc");
+            env.apply(&mut command);
+            let (_, value) = command.get_envs().find(|(name, _)| *name == "LANG").expect("LANG is left alone");
+            value.map(|value| value.to_str().unwrap().to_string())
+        };
+        assert_eq!(lang_of(None), None);
+        for lang in ["", "C", "POSIX", "C.UTF-8", "C.utf8", "POSIX.UTF-8", ".UTF-8", "C@euro", "@euro"] {
+            assert_eq!(lang_of(Some(lang)), None, "{lang:?}");
+        }
+        for lang in ["en_GB.UTF-8", "fr_FR.UTF-8", "de_DE", "ca_ES.UTF-8", "ca_ES@valencia", "C_X.UTF-8", "CA", "POSIX_X"] {
+            assert_eq!(lang_of(Some(lang)), Some(lang.to_string()), "{lang:?}");
+        }
     }
 
     #[test]
@@ -711,8 +759,9 @@ mod tests {
         assert_eq!(title_to_send(TitleRead::Block("tRue".to_string()), "a.md", None).unwrap(), Some("tRue".to_string()));
     }
 
-    /// `lang` is not product (DECISIONS #065): the exports CI validates carry it so that no result
-    /// depends on the runner's locale. packages/export's integration test names the same tokens.
+    /// `lang` is not product (DECISIONS #065): the HTML export CI validates carries it, because
+    /// pandoc gives an essay without one no `<html lang>`. HTML only (task 6.22): an EPUB's language
+    /// is the app's own rule (`ChildEnv`). packages/export's integration test names the same tokens.
     const LANG_EXCEPTION: [&str; 2] = ["--metadata", "lang=en"];
 
     /// The argv `packages/export`'s `buildPandocArgs` is held to as well, so neither copy of the
@@ -746,18 +795,19 @@ mod tests {
     }
 
     /// ci.yml's "Export validation" step starts this test by name, then gives the four files to its
-    /// external readers (task 6.19). The title and the argv come from the app's own functions;
-    /// `LANG_EXCEPTION` is the one addition, made here. `argv.json` records what each export ran.
+    /// external readers (task 6.19). The title, the argv and the child's environment come from the
+    /// app's own functions; `LANG_EXCEPTION`, on the HTML export, is the one addition, made here.
+    /// `argv.json` records what each export ran.
     #[test]
     #[ignore = "ci.yml's Export validation step runs it; needs ESSAYDOWN_EXPORT_VALIDATION_DIR"]
     fn export_validation_writes_the_four_formats_and_their_argv() {
         let folder = std::env::var_os("ESSAYDOWN_EXPORT_VALIDATION_DIR").expect("ESSAYDOWN_EXPORT_VALIDATION_DIR is not set");
         let folder = PathBuf::from(folder);
-        let Injected { app, root, path_env } = &Injected::new("validation");
+        let Injected { app, root, env } = &Injected::new("validation");
         copy_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/markdown"), root);
         let contents = std::fs::read_to_string(root.join("essay-fixture.md")).unwrap();
 
-        let probe = crate::title_probe::command(app.handle(), root, path_env).unwrap();
+        let probe = crate::title_probe::command(app.handle(), root, env).unwrap();
         let read = read_title(probe, contents.clone(), ROOMY);
         assert_ne!(read, TitleRead::Unknown, "the title probe gave no answer");
         let title = title_to_send(read, "essay-fixture.md", None).unwrap();
@@ -777,11 +827,11 @@ mod tests {
                 format,
                 contents: &contents,
                 title: None,
-                path_env,
+                env,
                 temp: &temp,
             };
             let (mut args, working) = route_of(&request, title.as_deref());
-            if matches!(format, "html" | "epub") {
+            if format == "html" {
                 args.extend(LANG_EXCEPTION.map(str::to_string));
             }
             (format, out_path, args, working)
@@ -791,7 +841,7 @@ mod tests {
         std::fs::write(folder.join("argv.json"), serde_json::to_string_pretty(&argv).unwrap()).unwrap();
 
         for (format, out_path, args, working) in &exports {
-            let run = run_pandoc(app.handle(), root, out_path, args, &contents, path_env, *working);
+            let run = run_pandoc(app.handle(), root, out_path, args, &contents, env, *working);
             assert_eq!(tauri::async_runtime::block_on(run).unwrap().warning, None, "{format}");
             std::fs::copy(root.join(out_path), folder.join(out_path)).unwrap();
         }
@@ -802,7 +852,7 @@ mod tests {
     struct Injected {
         app: tauri::App<tauri::test::MockRuntime>,
         root: PathBuf,
-        path_env: OsString,
+        env: ChildEnv,
     }
 
     impl Injected {
@@ -816,8 +866,8 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             let root = root.canonicalize().unwrap();
             let tools = tools::folder(app.handle()).unwrap();
-            let path_env = pandoc_path_env(&tools, std::env::var_os("PATH").as_deref()).unwrap();
-            Injected { app, root, path_env }
+            let path = pandoc_path_env(&tools, std::env::var_os("PATH").as_deref()).unwrap();
+            Injected { app, root, env: ChildEnv { path, lang: std::env::var_os("LANG") } }
         }
 
         fn pandoc(&self, args: &[&str]) -> Command {
@@ -848,7 +898,7 @@ mod tests {
                     format: "html",
                     contents,
                     title: sent,
-                    path_env: &self.path_env,
+                    env: &self.env,
                     temp: &std::env::temp_dir(),
                 };
                 let app = self.app.handle();
@@ -934,7 +984,7 @@ mod tests {
             format: "html",
             contents: "![alt](missing.png)\n",
             title: None,
-            path_env: &injected.path_env,
+            env: &injected.env,
             temp: &std::env::temp_dir(),
         };
         tauri::async_runtime::block_on(probe_and_export(app, request, Some(probe()), ROOMY)).unwrap();
@@ -952,6 +1002,7 @@ mod pdf_tests {
     use crate::export_process::PREFIX;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Instant;
 
     const ESSAY: &str = "# Essay\n\n![beside](beside.png)\n\n![from the root](assets/root.png)\n";
@@ -969,7 +1020,7 @@ mod pdf_tests {
         base: PathBuf,
         root: PathBuf,
         temp: PathBuf,
-        path_env: OsString,
+        env: Arc<ChildEnv>,
     }
 
     impl Case {
@@ -986,12 +1037,13 @@ mod pdf_tests {
             std::fs::copy(images.join("golden-age-advert.png"), root.join("assets/root.png")).unwrap();
             let app = crate::configure(tauri::test::mock_builder()).build(crate::context()).unwrap();
             let tools = tools::folder(app.handle()).unwrap();
+            let path = pandoc_path_env(&tools, std::env::var_os("PATH").as_deref()).unwrap();
             Case {
                 app,
                 root: root.canonicalize().unwrap(),
                 temp: temp.canonicalize().unwrap(),
                 base,
-                path_env: pandoc_path_env(&tools, std::env::var_os("PATH").as_deref()).unwrap(),
+                env: Arc::new(ChildEnv { path, lang: std::env::var_os("LANG") }),
             }
         }
 
@@ -1003,7 +1055,7 @@ mod pdf_tests {
                 format,
                 contents,
                 title: Some("essay"),
-                path_env: &self.path_env,
+                env: &self.env,
                 temp: &self.temp,
             }
         }
@@ -1016,7 +1068,7 @@ mod pdf_tests {
         /// The same export on a task of its own, once typst is running, with pandoc's process id.
         fn start(&self, contents: String) -> (tauri::async_runtime::JoinHandle<Result<ExportOutcome, ExportError>>, u32) {
             let app = self.app.handle().clone();
-            let (root, temp, path_env) = (self.root.clone(), self.temp.clone(), self.path_env.clone());
+            let (root, temp, env) = (self.root.clone(), self.temp.clone(), self.env.clone());
             let task = tauri::async_runtime::spawn(async move {
                 let request = ExportRequest {
                     root: &root,
@@ -1025,7 +1077,7 @@ mod pdf_tests {
                     format: "pdf",
                     contents: &contents,
                     title: None,
-                    path_env: &path_env,
+                    env: &env,
                     temp: &temp,
                 };
                 probe_and_export(&app, request, None, Duration::ZERO).await
