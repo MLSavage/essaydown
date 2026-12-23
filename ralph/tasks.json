@@ -7448,12 +7448,116 @@
   ]
  },
  {
-  "id": "6.2",
-  "model": "sonnet",
-  "description": "Cross-platform measurement workflow: add .github/workflows/measure.yml, triggered by push to ci/** refs, that reads `ci-inputs/measure.json` from the tree — a file THIS TASK writes and commits (gates never commit; RUNNER-SPEC §3) from /logs/ci/6.1/accepted.json: producer run_id, producer SHA, per-artifact SHA-256 — downloads the rc1 installers from that exact producer run via the GitHub API, verifies the hashes, then on all three runners installs them, runs one-workflow against the installed app, runs sentences.cases.json inside each real webview via the WDIO harness, captures per-OS screenshots of essay-fixture in rendered view, and uploads all of it plus a producer-manifest artifact. Validated locally (actionlint; the Linux leg runs in the container against artifacts copied from /logs/ci/6.1/accepted/).",
-  "acceptance": "measure.yml passes actionlint; ci-inputs/measure.json is part of this task's commit and a test asserts it matches /logs/ci/6.1/accepted.json (run_id, sha, every artifact digest); the Linux leg runs in the container against the accepted rc1 artifacts and produces the artifact types; a unit test asserts the workflow fails when a hash in ci-inputs/measure.json mismatches.",
+  "id": "6.21",
+  "model": "opus",
+  "description": "Gate repair after `6.1h` a1 GATE-FAILED at 3456f5f (DECISIONS #075; Michael approved it 2026-12-23). Linux installers: pandoc and typst live in the app's own folder, unaltered. Cause: Tauri's AppImage step runs linuxdeploy, which rewrites the run path of every dynamic ELF file under `usr/bin`; typst is a static-pie binary and the rewritten copy ends with a segmentation fault, so PDF export cannot work in the AppImage. In the .deb the same place, `/usr/bin/pandoc`, clashes with the system's pandoc package. PRINCIPAL PROBE (scratch build, Tauri CLI 2.11.4, aarch64): with `externalBin` empty and both files as `resources` under `tools/`, the finished AppImage and .deb hold them at `usr/lib/Essay Down/tools/`, byte-identical to the pinned files, executable and running, and `/usr/bin` holds only the app. WHAT TO BUILD: (1) a `tauri.linux.conf.json` that Tauri merges over tauri.conf.json, with no `externalBin` and with the two host-architecture files as `resources` in one private folder; macOS and Windows keep `externalBin` and are unchanged. The assemble step or the config must serve both Linux architectures without a second copy of the version. (2) One function that names the tools folder: on Linux the resource folder (installed .deb, AppImage, `cargo run` and `cargo test` layouts), elsewhere beside the executable as today. Tauri's own `resource_dir` does not know `cargo test`'s `deps` folder (tauri-utils 2.9.3 platform.rs:281), so the app's present `deps` rule stays. On Linux nothing is beside the executable any more, so pandoc is started by its absolute path from this function, not by `sidecar()`. The export, the title probe and `pandoc_path_env` all use it; `--pdf-engine` stays the literal `typst` (DECISIONS #064). (3) An app option for the release check, beside `--launch-marker`: `--export-check <folder>` exports `<folder>/essay.md` to `<folder>/essay.pdf` through the same code the export command runs (workspace checks, title probe, pandoc, typst), and writes `<folder>/export-check.txt`: `ok`, or the error text. The launch marker keeps its meaning and its 90 seconds; the export check has its own new bound, and the scripts print that file. It does nothing unless the option is given and refuses if `essay.pdf` or `export-check.txt` already exists. (4) `scripts/launch-smoke.sh` or a sibling gives the installed app a fresh folder with a small essay holding one image and one accented title, and an external reader (`pdftotext`, `pdfimages`) checks the PDF. Each launch job installs poppler the way ci.yml does (apt, brew, choco). (5) A script that takes a finished .AppImage or .deb and the pinned files, and fails unless both tools inside are byte-identical to them; release-candidate.yml runs it on each. (6) release-candidate.yml tests the AppImage and the .deb in two separate jobs, and build-installers.yml builds the second even if the first failed, so that one failure does not hide the other. The .deb job installs the distribution's `pandoc` package first and keeps it; after the install both `/usr/bin/pandoc` (the system's) and the app's own run. The macOS and Windows launch jobs run the same export check. (7) docs/INSTALL.md drops the paragraph that says the .deb cannot be installed beside pandoc. MICHAEL'S RULE: no test is skipped and no time limit is raised to pass. Close the backlog line `[6.1, the .deb conflicts with the distro's pandoc package]` with an appended line. If the private folder does not keep the files byte-identical, stop without the promise and journal what was seen: do not try another design. Each attempt appends its own `- [6.21] ` journal line (lesson [1.29]).",
+  "acceptance": "In the container, `pnpm tauri build` makes the AppImage and the .deb in separate foreground commands, each bounded by `timeout 540`; the byte check passes on both and a unit test shows it failing on an altered copy and on a missing tool; each installed app, started separately under xvfb, writes its marker and a PDF whose text and one image an external reader finds; `dpkg-deb -c` on the .deb lists no `./usr/bin/pandoc` and no `./usr/bin/typst`, and no file in that list is owned by an installed package (`dpkg -S`; the container's `pandoc` package is installed). The container cannot install a package (not root): the .deb is unpacked with `dpkg-deb -x` and started from there, and the journal says the real install beside `pandoc` is the CI job's. Each export check runs with a `PATH` that holds neither pandoc nor typst, and a test shows the check failing when the tools folder is empty. A test pins that macOS and Windows still name both tools in `externalBin` and Linux does not. Without the option the app writes nothing (test). `export.spec.ts` runs on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), both summaries quoted in the journal (DECISIONS #059). actionlint clean. `git diff` shows no added or changed timeout on an existing test and no `.skip`. `scripts/check` green; no new dependency.",
   "dependencies": [
    "6.1h"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.22",
+  "model": "sonnet",
+  "description": "Gate repair after `6.1h` a1 GATE-FAILED at 3456f5f (DECISIONS #075; Michael approved it 2026-12-23). EPUB language: `en-US` when the locale names no language. pandoc 3.11's EPUB writer takes the language from a `lang` in the essay, and otherwise from the `LANG` environment variable up to the first `.`, or `en-US` when `LANG` is not set (src/Text/Pandoc/Writers/EPUB.hs:193-204). Under `C.UTF-8` that writes `C`, which epubcheck refuses. MICHAEL'S RULE: use en-US when the locale is missing, C or POSIX, including forms like C.UTF-8; keep any real language. FIX: the pandoc processes the app starts (the export and the title probe) run without `LANG` when its part before the first `.` or `@` is empty, `C` or `POSIX`; any other value is passed on unchanged. Take `LANG` away, never replace it, and add no `--metadata lang`: that would override an essay's own `lang` and change the shipped options (DECISIONS #065). PRINCIPAL PROBE (container, pandoc 3.11, a title and folder with accents): with `LANG` removed, `en-US` and correct text; with `LANG=C` or `POSIX` today, the wrong language and also garbled accents; `fr_FR.UTF-8` gives `fr-FR`. REMOVE WHAT HIDES THIS: the `LANG` setting and its comment on ci.yml's WebdriverIO Linux step, and `lang=en` on every EPUB export of the tests and of the Export validation test. Michael keeps the test-only exception for HTML: it stays, for HTML only. The EPUB cases of packages/export/test/integration.test.ts start pandoc themselves, without the app, so they keep a fixed `LANG` and a comment that names the Rust test of the app's rule. Close the backlog lines `[plan.4.verify.g1h.r0, EPUB dc:language from the process locale]` and `[4.31, … second instance]` with one appended line that keeps the HTML exception. MICHAEL'S RULE: no test is skipped and no time limit is raised to pass. Each attempt appends its own `- [6.22] ` journal line (lesson [1.29]).",
+  "acceptance": "A Rust test table of the rule: unset, empty, `C`, `POSIX`, `C.UTF-8`, `C.utf8`, `POSIX.UTF-8` → `LANG` removed; `en_GB.UTF-8`, `fr_FR.UTF-8`, `de_DE`, `ca_ES.UTF-8`, `C_X.UTF-8`-like names that only start with C → passed on. Real exports through the app's command, with the child's locale given to the function and never set on the test process: under `C.UTF-8` the EPUB's `dc:language` is `en-US`, an accented title is intact and epubcheck reports no error; under `fr_FR.UTF-8` it is `fr-FR`; an essay whose front matter has `lang: de` keeps `de` under `C.UTF-8`. `LANG=C.UTF-8 cargo test` is green in the container, run once more with `LC_ALL` and `LC_CTYPE` unset, output quoted. `e2e/shell/test/export.spec.ts`'s EPUB case is green on both container legs with `LANG=C.UTF-8` (both summaries quoted, DECISIONS #059). `git grep` finds no `LANG` in .github/workflows. The options table in fixtures/export/pandoc-argv.json changes no shipped argv. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.21"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.23",
+  "model": "sonnet",
+  "description": "Gate repair after `6.1h` a1 GATE-FAILED at 3456f5f (DECISIONS #075; Michael approved it 2026-12-23). The undo test sends the key of the system it runs on. tests/undo-keys.test.ts \"one press never steps twice\" runs the editor's real keymap, and prosemirror-keymap reads `navigator.platform` once, when it is loaded: on a Mac it expects Cmd, and the test always sends Ctrl with `mac = false`. The app is right, because App.tsx reads the same value (principal reading). Run that describe's editor cases for macOS, Windows and Linux on every host, by loading the keymap again under a stubbed `navigator.platform`, the pattern at packages/editor/test/store.test.ts:479-540, with the modifier and the `mac` argument from the file's own PLATFORMS table. Look for the same mistake in the other tests that send a chord to the real keymap (`git grep` for `keydownHandler` and `undoKeymap`) and list them in the journal; fix only one that would fail on a Mac. Test files only. MICHAEL'S RULE: no test is skipped and no time limit is raised to pass. Each attempt appends its own `- [6.23] ` journal line (lesson [1.29]).",
+  "acceptance": "Every editor case runs for all three platforms on any host; a run with `navigator.platform` forced to `MacIntel` for the whole file passes, and the old body fails under the same force (both quoted in the journal). A mutation that makes the app's own listener step after the editor handled the key turns each platform's case red. No file outside tests changes. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.22"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.24",
+  "model": "sonnet",
+  "description": "Gate repair after `6.1h` a1 GATE-FAILED at 3456f5f (DECISIONS #075; Michael approved it 2026-12-23). CI machines. GitHub moved `ubuntu-latest` to 26.04, which has no `webkit2gtk-driver` package, and this month's Windows image lost `unzip` (Git for Windows 2.56.1 dropped it, actions/runner-images \"unzip no longer available on PATH\"). (1) Pin exact machines in every workflow file: `ubuntu-24.04`, `macos-26`, `windows-2025`; the Linux installers keep `ubuntu-22.04`, the oldest system they support, with its comment. No `-latest` anywhere. The `continue-on-error` conditions follow the new names. Artifact names that spell the old machine name (`export-validation-ubuntu-latest` and the like) stay as they are, because accepted evidence and scripts read them; give the matrix a separate name for them. (2) On Windows, install `unzip` with Chocolatey (package `unzip` 6.0) in the `test` and `e2e-shell` jobs before its first use. (3) One run shows every problem: in `test`, the steps Lint, Test, Export validation, Cargo test, the two browser installs, Playwright and the runner conformance suite each run when an earlier test step failed, but not when the setup they need failed or the run was cancelled; in `e2e-shell` the same for its suites. A failed step still fails its job. (4) `merge-logs` does not fail because an artifact no job made is missing, and release-candidate.yml's `collect` says which installer is missing when it does not find four. MICHAEL'S RULE: no test is skipped and no time limit is raised to pass. Each attempt appends its own `- [6.24] ` journal line (lesson [1.29]).",
+  "acceptance": "A test reads every file in .github/workflows and finds no `-latest` machine and only the pinned names (a new workflow file is covered without editing the test). A test shows each named test step carries the condition and none has `continue-on-error`; the job-level Windows setting (DECISIONS #047) is unchanged in meaning. A test shows `unzip` is installed on Windows before the first step that uses it, in both jobs. actionlint clean. Every artifact each workflow uploaded at 3456f5f is still uploaded under the same name (a test reads the workflow files); the journal lists any tasks.json artifact name that no job produces and fixes none. The journal says plainly that Windows and macOS were not run. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.23"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.1.g1",
+  "model": "sonnet",
+  "description": "Gate repair of 6.1 (RUNNER-SPEC §2 rule (a), DECISIONS #075): the installers again, from the repaired tree. The version stays 0.1.0-rc1, because no rc1 file was given to anyone. Change nothing in the product or the workflows: run the whole suite, build both Linux installers in the container and run on them every check release-candidate.yml runs on Linux. A failure here is journaled and stops the task without the promise. MICHAEL'S CONDITIONS on the gate: it does not pass until the .dmg has been launched on a Mac; if GitHub again has no free Mac, that is transient and the gate is rerun at the same commit. The same push starts ci.yml, and the principal reads each of its jobs on every system before 6.2 starts (DECISIONS #074). Each attempt appends its own `- [6.1.g1] ` journal line (lesson [1.29]).",
+  "acceptance": "`scripts/check` green in the container. AppImage and .deb built in separate commands, each bounded by `timeout 540`; SHA256SUMS.txt verifies; byte check, launch marker and exported PDF pass on each, the .deb unpacked, with 6.21's file-list check. `git diff` against the previous task touches only the journal and lessons.",
+  "dependencies": [
+   "6.24"
+  ],
+  "needsCI": true,
+  "ci": {
+   "refType": "ci",
+   "refTemplate": "ci/6.1.g1/a{n}",
+   "workflow": "release-candidate.yml",
+   "trigger": "push",
+   "artifactNames": [
+    "installers",
+    "SHA256SUMS.txt"
+   ],
+   "cleanupRef": true
+  },
+  "ciAcceptance": "release-candidate.yml ran at the integrated 6.1.g1 SHA on ref ci/6.1.g1/a<n> and produced 4 installers + SHA256SUMS.txt as artifacts (rc1); each installer installs and launches on its machine (macOS `open`, Linux AppImage and .deb in separate jobs, Windows `msiexec /qn`), writes its launch marker and exports a real PDF through the app's own export code; pandoc and typst inside the AppImage and the .deb are byte-identical to the pinned files; the .deb is installed beside the system's pandoc; artifacts under /logs/ci/6.1.g1h/accepted/ and accepted.json records the producer run_id, run URL, SHA and the SHA-256 of every artifact (RUNNER-SPEC §1). No tag is created.",
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.1.g1h",
+  "model": "sonnet",
+  "execution": "human",
+  "blockedOnHuman": true,
+  "gateKind": "ci",
+  "outcomes": {
+   "ACCEPT": "continue",
+   "GATE-FAILED": "plan-gate"
+  },
+  "recordPolicy": "evidence-only",
+  "gateFor": "6.1.g1",
+  "ci": {
+   "refType": "ci",
+   "refTemplate": "ci/6.1.g1/a{n}",
+   "workflow": "release-candidate.yml",
+   "trigger": "push",
+   "artifactNames": [
+    "installers",
+    "SHA256SUMS.txt"
+   ],
+   "cleanupRef": true
+  },
+  "phase": "6",
+  "targetBranch": "phase/6",
+  "description": "CI gate for 6.1.g1: scripts/gate.sh 6.1.g1h pushes integrated_sha of 6.1.g1 to ci/6.1.g1/a{n}, writes run.json, waits for release-candidate.yml, fetches [\"installers\",\"SHA256SUMS.txt\"] into /logs/ci/6.1.g1/a<n>/, asserts ciAcceptance, writes accepted.json on ACCEPT (RUNNER-SPEC §2, §3).",
+  "acceptance": "release-candidate.yml ran at the integrated 6.1.g1 SHA on ref ci/6.1.g1/a<n> and produced 4 installers + SHA256SUMS.txt as artifacts (rc1); each installer installs and launches on its machine (macOS `open`, Linux AppImage and .deb in separate jobs, Windows `msiexec /qn`), writes its launch marker and exports a real PDF through the app's own export code; pandoc and typst inside the AppImage and the .deb are byte-identical to the pinned files; the .deb is installed beside the system's pandoc; artifacts under /logs/ci/6.1.g1h/accepted/ and accepted.json records the producer run_id, run URL, SHA and the SHA-256 of every artifact (RUNNER-SPEC §1). No tag is created.",
+  "dependencies": [
+   "6.1.g1"
+  ]
+ },
+ {
+  "id": "6.2",
+  "model": "sonnet",
+  "description": "Cross-platform measurement workflow: add .github/workflows/measure.yml, triggered by push to ci/** refs, that reads `ci-inputs/measure.json` from the tree — a file THIS TASK writes and commits (gates never commit; RUNNER-SPEC §3) from /logs/ci/6.1.g1h/accepted.json: producer run_id, producer SHA, per-artifact SHA-256 — downloads the rc1 installers from that exact producer run via the GitHub API, verifies the hashes, then on all three runners installs them, runs one-workflow against the installed app, runs sentences.cases.json inside each real webview via the WDIO harness, captures per-OS screenshots of essay-fixture in rendered view, and uploads all of it plus a producer-manifest artifact. Validated locally (actionlint; the Linux leg runs in the container against artifacts copied from /logs/ci/6.1.g1h/accepted/).",
+  "acceptance": "measure.yml passes actionlint; ci-inputs/measure.json is part of this task's commit and a test asserts it matches /logs/ci/6.1.g1h/accepted.json (run_id, sha, every artifact digest); the Linux leg runs in the container against the accepted rc1 artifacts and produces the artifact types; a unit test asserts the workflow fails when a hash in ci-inputs/measure.json mismatches.",
+  "dependencies": [
+   "6.1.g1h"
   ],
   "needsCI": true,
   "ci": {
@@ -7524,8 +7628,8 @@
   "id": "6.2r",
   "model": "opus",
   "execution": "interactive-principal",
-  "description": "Re-planning (principal engineer, interactive): convert PLATFORM-NOTES.md (from 6.2m) into explicit tasks 6.2.1 … 6.2.n appended to PRD §8 and ralph/tasks.json, each with its own acceptance criterion, each depending on 6.2r; make 6.3 depend on all of them. If there are zero divergences, record that and make 6.3 depend on 6.2r alone.",
-  "acceptance": "PRD §8 and tasks.json contain the 6.2.x tasks (or the explicit zero-divergence note); `node ralph/validate-tasks.mjs` passes.",
+  "description": "Re-planning (principal engineer, interactive): convert PLATFORM-NOTES.md (from 6.2m) into explicit tasks 6.2.1 … 6.2.n appended to PRD §8 and ralph/tasks.json, each with its own acceptance criterion, each depending on 6.2r; make 6.3 depend on all of them. If there are zero divergences, record that and make 6.3 depend on 6.2r alone. ALSO ADD, by Michael's word (DECISIONS #075), one task each, whatever 6.2m finds: (a) the Replace dialog says so when the companion file could not be read at opening but can be read now; show Michael the final wording at this step and wait for their answer; (b) the backlog item `[6.20, found outside scope: Reload after a refused save, sidecar read at open]`: reproduce it first, then fix it, because it can silently lose a question; (c) a check that the .deb installs and starts on Ubuntu 26.04.",
+  "acceptance": "PRD §8 and tasks.json contain the 6.2.x tasks (or the explicit zero-divergence note); The three tasks Michael named are there too. `node ralph/validate-tasks.mjs` passes.",
   "dependencies": [
    "6.2m"
   ],
