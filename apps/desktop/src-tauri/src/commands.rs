@@ -886,17 +886,30 @@ mod tests {
         lines
     }
 
+    /// The path an external reader is given: without the `\\?\` that `canonicalize` puts on a
+    /// Windows path, whose `?` Info-ZIP's unzip reads as a wildcard (it then prints nothing).
+    fn for_reader(path: &std::path::Path) -> String {
+        crate::export_process::plain_path(path).unwrap_or_else(|| panic!("no plain spelling for {path:?}"))
+    }
+
     /// Runs a validator that is a shell script here and a `.cmd` file on Windows.
     fn epubcheck(epub: &std::path::Path) {
         let program = if cfg!(windows) { "epubcheck.cmd" } else { "epubcheck" };
-        let output = std::process::Command::new(program).arg(epub).output().expect("epubcheck must be installed");
+        let output = std::process::Command::new(program).arg(for_reader(epub)).output().expect("epubcheck must be installed");
         let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success() && !text.contains("ERROR"), "{epub:?}: {text}");
     }
 
     /// Every `dc:<name>` of an EPUB, as text.
     fn dc_values(epub: &std::path::Path, name: &str) -> Vec<String> {
-        let output = std::process::Command::new("unzip").arg("-p").arg(epub).arg("EPUB/content.opf").output().unwrap();
+        let output = std::process::Command::new("unzip").arg("-p").arg(for_reader(epub)).arg("EPUB/content.opf").output().unwrap();
+        assert!(
+            output.status.success() && !output.stdout.is_empty(),
+            "unzip could not read {epub:?} ({}): {}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8(output.stdout)
             .unwrap()
             .split(&format!("<dc:{name}"))
@@ -907,6 +920,16 @@ mod tests {
                 text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
             })
             .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "End-of-central-directory signature not found")]
+    fn dc_values_of_a_file_that_is_not_an_epub_fails_with_what_unzip_said() {
+        let dir = std::env::temp_dir().join(format!("essaydown-not-an-epub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("not.epub");
+        std::fs::write(&file, "not a zip").unwrap();
+        dc_values(&file, "language");
     }
 
     /// The rule of task 6.13 on the real pandoc, through the real command: one row per shape pandoc

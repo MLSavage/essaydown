@@ -256,6 +256,13 @@ const SIDECAR_SUFFIX: &str = ".essaydown.json";
 /// it: `create_new`, so no existing file, directory or symlink of that name is ever opened, then
 /// write, sync, read back and compare. A copy that could not be finished is removed again; it is
 /// this call's own file. `permissions` are the original's, so a private file's copy stays private.
+///
+/// The number moves only past a name that something already has. `AlreadyExists` says so itself.
+/// Any other error of the create does not: Windows answers `PermissionDenied` for a name a folder
+/// has, and for a folder nobody may write in. So the name is then looked up without following a
+/// link; if nothing is found, or the lookup fails, the create's own error is returned. Every step
+/// is therefore past one of the folder's finitely many names, and the first number with nothing at
+/// it either takes the copy or ends the loop with its error.
 fn write_copy_beside(
     dir: &Path,
     stem: &str,
@@ -263,13 +270,15 @@ fn write_copy_beside(
     permissions: std::fs::Permissions,
 ) -> io::Result<(String, PathBuf)> {
     use std::io::Write as _;
+    #[cfg(test)]
+    CREATES.set(0);
     let mut n: u64 = 1;
     loop {
         let name = format!("{stem}.essaydown.copy-{n}.json");
         let path = dir.join(&name);
-        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut file = match create_copy(&path, &name) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok() => {
                 n = n.checked_add(1).ok_or(io::ErrorKind::Other)?;
                 continue;
             }
@@ -294,6 +303,15 @@ fn write_copy_beside(
             }
         };
     }
+}
+
+/// One attempt at creating a copy. In a test the fault seam can refuse it, the step being the
+/// copy's file name, and the attempts of one `write_copy_beside` call are counted.
+fn create_copy(path: &Path, name: &str) -> io::Result<std::fs::File> {
+    #[cfg(test)]
+    count_create();
+    fault(name)?;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// `set_sidecar_aside` (task 6.12): copies the sidecar `relative`, which the app cannot read, to a
@@ -531,6 +549,22 @@ thread_local! {
 thread_local! {
     /// Test seam for `set_sidecar_aside_at`: bytes another program writes once the copy is made.
     static WRITE_AFTER_COPY: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many creates the latest `write_copy_beside` call on this thread has attempted.
+    static CREATES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// No test needs this many: a loop that does not end panics here instead of hanging the suite.
+#[cfg(test)]
+const MAX_CREATES: u32 = 8;
+
+#[cfg(test)]
+fn count_create() {
+    CREATES.set(CREATES.get() + 1);
+    assert!(CREATES.get() <= MAX_CREATES, "write_copy_beside passed {MAX_CREATES} create attempts");
 }
 
 #[cfg(test)]
@@ -1521,6 +1555,168 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("a.essaydown.copy-1.json")).unwrap(), "first");
         assert!(names_in(&root.join("a.essaydown.copy-2.json")).is_empty());
         assert_eq!(std::fs::read_to_string(root.join("a.essaydown.copy-4.json")).unwrap(), "fourth");
+    }
+
+    const COPY_1: &str = "a.essaydown.copy-1.json";
+    const COPY_2: &str = "a.essaydown.copy-2.json";
+    const COPY_3: &str = "a.essaydown.copy-3.json";
+
+    /// A folder with one file in it at `name`, to hold the name and to show it was left alone.
+    fn folder_at(root: &Path, name: &str) {
+        std::fs::create_dir(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("theirs"), "theirs").unwrap();
+    }
+
+    fn assert_folder_untouched(root: &Path, name: &str) {
+        assert_eq!(names_in(&root.join(name)), ["theirs"]);
+        assert_eq!(std::fs::read_to_string(root.join(name).join("theirs")).unwrap(), "theirs");
+    }
+
+    /// Sets the sidecar aside and asserts that the copy took the name `expected`.
+    fn assert_set_aside_as(root: &Path, expected: &str) {
+        let copy = set_sidecar_aside_at(root, "a.essaydown.json", DAMAGED, FRESH).unwrap();
+        assert_eq!(copy, expected);
+        assert_eq!(std::fs::read(root.join(copy)).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.essaydown.json")).unwrap(), FRESH.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
+    }
+
+    // What this system's create answers for a folder's name: Windows says `PermissionDenied`.
+    #[test]
+    fn set_aside_steps_past_a_folder_at_the_first_number() {
+        let root = damaged_workspace();
+        folder_at(&root, COPY_1);
+        assert_set_aside_as(&root, COPY_2);
+        assert_folder_untouched(&root, COPY_1);
+    }
+
+    #[test]
+    fn set_aside_steps_past_a_folder_at_a_later_number() {
+        let root = damaged_workspace();
+        std::fs::write(root.join(COPY_1), "first").unwrap();
+        folder_at(&root, COPY_2);
+        assert_set_aside_as(&root, COPY_3);
+        assert_folder_untouched(&root, COPY_2);
+        assert_eq!(std::fs::read_to_string(root.join(COPY_1)).unwrap(), "first");
+    }
+
+    // Windows's answer for a folder's name, given on every system by the fault seam.
+    #[test]
+    fn set_aside_steps_past_a_taken_first_name_whose_create_is_denied() {
+        let root = damaged_workspace();
+        folder_at(&root, COPY_1);
+        let _faults = Faults::arm(&[(COPY_1, io::ErrorKind::PermissionDenied)]);
+        assert_set_aside_as(&root, COPY_2);
+        assert_folder_untouched(&root, COPY_1);
+        assert_eq!(CREATES.get(), 2);
+    }
+
+    #[test]
+    fn set_aside_steps_past_a_taken_later_name_whose_create_is_denied() {
+        let root = damaged_workspace();
+        std::fs::write(root.join(COPY_1), "first").unwrap();
+        folder_at(&root, COPY_2);
+        let _faults = Faults::arm(&[(COPY_2, io::ErrorKind::PermissionDenied)]);
+        assert_set_aside_as(&root, COPY_3);
+        assert_folder_untouched(&root, COPY_2);
+        assert_eq!(std::fs::read_to_string(root.join(COPY_1)).unwrap(), "first");
+        assert_eq!(CREATES.get(), 3);
+    }
+
+    /// The lookup does not follow a link: a dangling one is something at the name.
+    #[cfg(unix)]
+    #[test]
+    fn set_aside_steps_past_a_dangling_symlink_whose_create_is_denied() {
+        let root = damaged_workspace();
+        let outside = scratch_dir();
+        std::os::unix::fs::symlink(outside.join("target"), root.join(COPY_1)).unwrap();
+        let _faults = Faults::arm(&[(COPY_1, io::ErrorKind::PermissionDenied)]);
+        assert_set_aside_as(&root, COPY_2);
+        assert!(names_in(&outside).is_empty());
+    }
+
+    #[test]
+    fn set_aside_returns_a_denied_create_at_once_when_nothing_has_the_first_name() {
+        let root = damaged_workspace();
+        let _faults = Faults::arm(&[(COPY_1, io::ErrorKind::PermissionDenied)]);
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+        assert_eq!(CREATES.get(), 1);
+        assert_untouched(&root);
+    }
+
+    #[test]
+    fn set_aside_returns_a_denied_create_at_once_when_nothing_has_a_later_name() {
+        let root = damaged_workspace();
+        std::fs::write(root.join(COPY_1), "first").unwrap();
+        let _faults = Faults::arm(&[(COPY_2, io::ErrorKind::PermissionDenied)]);
+        let err = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH).unwrap_err();
+        assert!(matches!(err, WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+        assert_eq!(CREATES.get(), 2);
+        assert_eq!(names_in(&root), [COPY_1, "a.essaydown.json", "a.md"]);
+        assert_eq!(std::fs::read_to_string(root.join(COPY_1)).unwrap(), "first");
+        assert_eq!(std::fs::read(root.join("a.essaydown.json")).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
+    }
+
+    /// A folder nobody may write in (mode on Unix, an ACL on Windows) until this is dropped, so a
+    /// failing test unlocks it too.
+    #[cfg(any(unix, windows))]
+    struct Locked<'a>(&'a Path);
+
+    #[cfg(any(unix, windows))]
+    impl<'a> Locked<'a> {
+        fn lock(dir: &'a Path) -> Self {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            #[cfg(windows)]
+            deny_write_access(dir);
+            Locked(dir)
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    impl Drop for Locked<'_> {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o755));
+            }
+            #[cfg(windows)]
+            allow_write_access(self.0);
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn set_aside_in_a_locked_folder_tries_the_first_number_once() {
+        let root = damaged_workspace();
+        let locked = Locked::lock(&root);
+        let result = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH);
+        drop(locked);
+        assert!(matches!(result.unwrap_err(), WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+        assert_eq!(CREATES.get(), 1);
+        assert_untouched(&root);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn set_aside_in_a_locked_folder_stops_at_the_first_free_later_number() {
+        let root = damaged_workspace();
+        std::fs::write(root.join(COPY_1), "first").unwrap();
+        let locked = Locked::lock(&root);
+        let result = set_sidecar_aside_at(&root, "a.essaydown.json", DAMAGED, FRESH);
+        drop(locked);
+        assert!(matches!(result.unwrap_err(), WorkspaceError::Io(io::ErrorKind::PermissionDenied)));
+        assert_eq!(CREATES.get(), 2);
+        assert_eq!(names_in(&root), [COPY_1, "a.essaydown.json", "a.md"]);
+        assert_eq!(std::fs::read_to_string(root.join(COPY_1)).unwrap(), "first");
+        assert_eq!(std::fs::read(root.join("a.essaydown.json")).unwrap(), DAMAGED.as_bytes());
+        assert_eq!(std::fs::read(root.join("a.md")).unwrap(), ESSAY.as_bytes());
     }
 
     /// A dangling symlink at the copy's name reads as absent, and a plain create would write through it.
