@@ -20,7 +20,7 @@ jobs:
 
   launch-macos:
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -156,7 +156,7 @@ jobs:
 
   launch-windows:
     needs: build
-    runs-on: windows-latest
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
 
@@ -205,10 +205,12 @@ jobs:
           exit $LASTEXITCODE
 
   # Runs whatever the launch jobs found, so a failed launch still leaves the installers to read;
-  # the run's conclusion is still a failure.
+  # the run's conclusion is still a failure. It runs after a failed build too, to say which of the
+  # four installers that build did not make (task 6.24).
   collect:
     needs: build
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -221,14 +223,23 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: installer-*
+          pattern: installer-{macos,windows,deb,appimage}
           path: installers
           merge-multiple: true
 
       - name: Write SHA256SUMS.txt for the four installers
         run: |
           set -e
-          test "$(ls installers | wc -l)" -eq 4
+          missing=""
+          for kind in dmg msi deb AppImage; do
+            ls installers/*."$kind" > /dev/null 2>&1 || missing="$missing .$kind"
+          done
+          count="$(ls installers 2> /dev/null | wc -l)"
+          if [ -n "$missing" ] || [ "$count" -ne 4 ]; then
+            echo "::error::expected four installers, found $count; missing:${missing:- none}"
+            ls installers 2> /dev/null || true
+            exit 1
+          fi
           node scripts/installers.ts sums installers "$PWD/SHA256SUMS.txt"
           (cd installers && sha256sum -c ../SHA256SUMS.txt)
 

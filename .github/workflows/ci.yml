@@ -17,9 +17,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # `os` is the machine; `artifact` is the name its uploads carry, which accepted evidence and
+        # scripts read, so it keeps the spelling from before the machines were pinned (task 6.24).
+        include:
+          - os: ubuntu-24.04
+            artifact: ubuntu-latest
+          - os: macos-26
+            artifact: macos-latest
+          - os: windows-2025
+            artifact: windows-latest
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    continue-on-error: ${{ matrix.os == 'windows-2025' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -95,6 +103,15 @@ jobs:
         shell: bash
         run: choco install poppler --yes --no-progress
 
+      # Git for Windows 2.56.1 dropped `unzip` from the Windows image (actions/runner-images,
+      # "unzip no longer available on PATH"); the epubcheck step below and the export tests run it.
+      # Info-ZIP unzip 6.0: the package's own version `6.0` downloads over plain http without a
+      # checksum, which Chocolatey refuses, so this is the 6.0 package with the program inside it.
+      - name: Install unzip (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: choco install unzip --version=6.0.0.20250209 --yes --no-progress
+
       - name: Install epubcheck ${{ env.EPUBCHECK_VERSION }}
         shell: bash
         run: |
@@ -156,7 +173,11 @@ jobs:
           "${RUNNER_TEMP}/sidecar-bin/pandoc${ext}" --version | head -1
           "${RUNNER_TEMP}/sidecar-bin/typst${ext}" --version
 
+      # The last setup step. A setup step that fails skips every step after it, this one too, so
+      # each test step below runs only when this one succeeded, and then whatever the test steps
+      # before it did (task 6.24): one run shows every problem. A failed step still fails the job.
       - name: Print tool versions
+        id: tool-versions
         shell: bash
         run: |
           epubcheck --version
@@ -167,10 +188,12 @@ jobs:
           typst --version
 
       - name: Lint
+        if: ${{ !cancelled() && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: pnpm lint 2>&1 | tee lint.log
 
       - name: Test
+        if: ${{ !cancelled() && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: pnpm test 2>&1 | tee test.log
 
@@ -185,7 +208,7 @@ jobs:
       # a recorded Windows `Test` failure (DECISIONS #047) still yields the three-OS artifact,
       # while a failed `Test` still fails the ubuntu and macOS jobs, so nothing is masked.
       - name: Export validation (essay-fixture, pinned sidecars)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: |
           set -e
@@ -218,15 +241,16 @@ jobs:
           exec 2>&-
           wait "$tee_pid" 2>/dev/null || true
 
-      - name: Upload export-validation-${{ matrix.os }}
+      - name: Upload export-validation-${{ matrix.artifact }}
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: export-validation-${{ matrix.os }}
+          name: export-validation-${{ matrix.artifact }}
           path: ${{ runner.temp }}/export-validation
           if-no-files-found: ignore
 
       - name: Cargo test
+        if: ${{ !cancelled() && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: cargo test 2>&1 | tee cargo-test.log
 
@@ -234,31 +258,34 @@ jobs:
       # OS package dependencies Chromium needs on Linux; macOS and Windows runners already carry
       # them, and --with-deps there `sudo`s in a way that fails outside apt-based images.
       - name: Install Playwright browser (Linux)
-        if: runner.os == 'Linux'
+        id: playwright-linux
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @essaydown/e2e-web exec playwright install --with-deps chromium
 
       - name: Install Playwright browser (macOS, Windows)
-        if: runner.os != 'Linux'
+        id: playwright-other
+        if: ${{ !cancelled() && runner.os != 'Linux' && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @essaydown/e2e-web exec playwright install chromium
 
       - name: Playwright (e2e/web)
+        if: ${{ !cancelled() && (steps.playwright-linux.outcome == 'success' || steps.playwright-other.outcome == 'success') }}
         shell: bash
         env:
           PLAYWRIGHT_HTML_OPEN: never
         run: pnpm --filter @essaydown/e2e-web exec playwright test --reporter=list,html
 
-      - name: playwright-report-${{ matrix.os }}
+      - name: playwright-report-${{ matrix.artifact }}
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report-${{ matrix.os }}
+          name: playwright-report-${{ matrix.artifact }}
           path: e2e/web/playwright-report
           if-no-files-found: ignore
 
       - name: Runner conformance suite (RUNNER-SPEC §12, ubuntu leg only)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.tool-versions.outcome == 'success' }}
         shell: bash
         run: bash ralph/test/run.sh 2>&1 | tee ralph-test.log
 
@@ -266,7 +293,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs-${{ matrix.os }}
+          name: test-logs-${{ matrix.artifact }}
           path: |
             lint.log
             test.log
@@ -287,9 +314,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # `os` is the machine; `artifact` is the name its uploads carry, which accepted evidence and
+        # scripts read, so it keeps the spelling from before the machines were pinned (task 6.24).
+        include:
+          - os: ubuntu-24.04
+            artifact: ubuntu-latest
+          - os: macos-26
+            artifact: macos-latest
+          - os: windows-2025
+            artifact: windows-latest
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    continue-on-error: ${{ matrix.os == 'windows-2025' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -378,6 +413,15 @@ jobs:
         shell: bash
         run: choco install poppler --yes --no-progress
 
+      # Git for Windows 2.56.1 dropped `unzip` from the Windows image (actions/runner-images,
+      # "unzip no longer available on PATH"); the epubcheck step below and the export tests run it.
+      # Info-ZIP unzip 6.0: the package's own version `6.0` downloads over plain http without a
+      # checksum, which Chocolatey refuses, so this is the 6.0 package with the program inside it.
+      - name: Install unzip (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: choco install unzip --version=6.0.0.20250209 --yes --no-progress
+
       # export.spec.ts (task 4.29) validates the HTML and EPUB presets with these two readers, the
       # same way the `test` job's own "Export validation" step does (ci.yml:96-117); both are
       # pinned from docker/versions.env.
@@ -426,16 +470,17 @@ jobs:
       # cfg alias is set by this feature name alone, not by `--release`). debug_assertions stays
       # on, so tauri-plugin-wdio-webdriver's registration in lib.rs is still compiled in.
       - name: Build the Tauri app
+        id: build-app
         shell: bash
         run: cargo build -p desktop --features custom-protocol
 
       - name: WebdriverIO (e2e/shell, Linux)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build-app.outcome == 'success' }}
         shell: bash
         run: xvfb-run -a pnpm --filter @essaydown/e2e-shell test 2>&1 | tee e2e-shell.log
 
       - name: WebdriverIO (e2e/shell, macOS, Windows)
-        if: runner.os != 'Linux'
+        if: ${{ !cancelled() && runner.os != 'Linux' && steps.build-app.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @essaydown/e2e-shell test 2>&1 | tee e2e-shell.log
 
@@ -457,18 +502,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-shell-${{ matrix.os }}
+          name: e2e-shell-${{ matrix.artifact }}
           path: e2e-shell.log
           if-no-files-found: ignore
 
   # macos-debug-dmg (task 2.13, repair 3 of the 2.verifyh GATE-FAILED at a1, ci.yml run
   # 36292723305 at 5c086c6, ref ci/2.verify/a1, evidence /logs/ci/2.verifyh/a1/) — gate.mjs
   # requires a macos-debug-dmg artifact and no job produced one (run.json's artifacts_missing).
-  # Builds the actual debug Tauri app natively on macos-latest (Apple silicon, aarch64) and
+  # Builds the actual debug Tauri app natively on macos-26 (Apple silicon, aarch64) and
   # bundles it as a .dmg so the artifact exists. No continue-on-error: a failed build fails the
   # gate, matching this job's acceptance.
   macos-debug-dmg:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -548,7 +593,7 @@ jobs:
   # tauri-build (task 4.2) — the real macOS/Windows sidecar pipeline: `pnpm fetch-sidecars`
   # downloads and checksum-verifies the real pandoc/typst release archives from
   # scripts/sidecars.lock.json, `pnpm assemble-sidecars` lipo-combines macOS's two slices per tool
-  # (macos-latest carries the real `lipo`; this dev container does not) and copies the platform
+  # (the macOS machine carries the real `lipo`; this dev container does not) and copies the platform
   # binaries into apps/desktop/src-tauri/binaries/, then `pnpm tauri build` bundles them. The
   # `test`/`e2e-shell`/`macos-debug-dmg` jobs now run the same fetch+assemble pair before their own
   # cargo builds (task 4.2's clean-checkout repair: `tauri_build::try_build` needs the host-triple
@@ -560,7 +605,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - os: macos-26
+            artifact: macos-latest
+          - os: windows-2025
+            artifact: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -650,11 +699,11 @@ jobs:
           ls -l ./target/release/*.exe | tee pandoc-version.log
           ./target/release/pandoc.exe --version | tee -a pandoc-version.log
 
-      - name: Upload tauri-build-${{ matrix.os }}
+      - name: Upload tauri-build-${{ matrix.artifact }}
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tauri-build-${{ matrix.os }}
+          name: tauri-build-${{ matrix.artifact }}
           path: |
             lipo-pandoc.log
             lipo-typst.log
@@ -665,10 +714,30 @@ jobs:
   merge-logs:
     needs: [test, e2e-shell, tauri-build]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
     steps:
+      # actions/upload-artifact/merge fails when no artifact matches its pattern, and a job that
+      # stopped before its upload step had anything leaves none (task 6.24). This says which of the
+      # five have one; a merge may fail only when there was nothing for it to merge. Should this
+      # step itself fail, every merge can fail as before.
+      - name: List the per-OS artifacts this run made
+        id: made
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          names="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --jq '.artifacts[].name')"
+          for kind in test-logs playwright-report e2e-shell tauri-build export-validation; do
+            found=false
+            if grep -q "^${kind}-" <<< "$names"; then found=true; fi
+            echo "${kind}=${found}" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Merge per-OS logs into one test-logs artifact
         if: always()
+        continue-on-error: ${{ steps.made.outputs.test-logs == 'false' }}
         uses: actions/upload-artifact/merge@v4
         with:
           name: test-logs
@@ -678,6 +747,7 @@ jobs:
 
       - name: playwright-report
         if: always()
+        continue-on-error: ${{ steps.made.outputs.playwright-report == 'false' }}
         uses: actions/upload-artifact/merge@v4
         with:
           name: playwright-report
@@ -687,6 +757,7 @@ jobs:
 
       - name: e2e-shell
         if: always()
+        continue-on-error: ${{ steps.made.outputs.e2e-shell == 'false' }}
         uses: actions/upload-artifact/merge@v4
         with:
           name: e2e-shell
@@ -696,6 +767,7 @@ jobs:
 
       - name: tauri-build
         if: always()
+        continue-on-error: ${{ steps.made.outputs.tauri-build == 'false' }}
         uses: actions/upload-artifact/merge@v4
         with:
           name: tauri-build
@@ -705,6 +777,7 @@ jobs:
 
       - name: export-validation
         if: always()
+        continue-on-error: ${{ steps.made.outputs.export-validation == 'false' }}
         uses: actions/upload-artifact/merge@v4
         with:
           name: export-validation

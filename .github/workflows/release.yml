@@ -19,7 +19,7 @@ jobs:
 
   verify-dmg:
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -33,7 +33,7 @@ jobs:
 
   publish:
     needs: [build, verify-dmg]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -48,7 +48,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: installer-*
+          pattern: installer-{macos,windows,deb,appimage}
           path: dist
           merge-multiple: true
 

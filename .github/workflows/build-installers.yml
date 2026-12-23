@@ -19,13 +19,13 @@ jobs:
       matrix:
         include:
           - name: macos
-            os: macos-latest
+            os: macos-26
           # The oldest Ubuntu with webkit2gtk-4.1: the glibc a build links against is the oldest
           # one it runs on.
           - name: linux
             os: ubuntu-22.04
           - name: windows
-            os: windows-latest
+            os: windows-2025
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -128,4 +128,25 @@ jobs:
         with:
           name: installer-appimage
           path: dist-appimage
+          if-no-files-found: error
+
+      # Both Linux installers together, under the name this workflow uploaded before the two were
+      # built apart (task 6.24 keeps every artifact name). No job here downloads it: each launch job
+      # takes its own, and the collecting jobs name the four they publish.
+      - name: Gather the Linux installers together
+        id: gather-linux
+        if: ${{ !cancelled() && (steps.collect-deb.outcome == 'success' || steps.collect-appimage.outcome == 'success') }}
+        run: |
+          set -e
+          mkdir dist-linux
+          for file in dist-deb/* dist-appimage/*; do
+            if [ -f "$file" ]; then cp "$file" dist-linux/; fi
+          done
+
+      - name: Upload installer-linux
+        if: ${{ !cancelled() && steps.gather-linux.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux
+          path: dist-linux
           if-no-files-found: error
