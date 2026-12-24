@@ -1001,6 +1001,7 @@ mod pdf_tests {
     use super::*;
     use crate::export_process::PREFIX;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Instant;
@@ -1008,9 +1009,24 @@ mod pdf_tests {
     const ESSAY: &str = "# Essay\n\n![beside](beside.png)\n\n![from the root](assets/root.png)\n";
     const EARLIER: &str = "an earlier export";
 
+    /// How long a test waits for a group the app has ended to stop running. `end_tree` kills pandoc's
+    /// whole group and waits for pandoc alone, and typst needs a moment to end, so `ps` can still list
+    /// it: for at most 0.25 s on Linux and 1.2 s on a Mac, measured under heavy load.
+    const ENDED_GROUP_WAIT: Duration = Duration::from_secs(5);
+
     /// typst needs several seconds for this one, so a test can act while it runs.
     fn slow_essay() -> String {
-        format!("{ESSAY}\n```\n{}```\n", "let a = 1;\n".repeat(30_000))
+        essay_with_code_lines(30_000)
+    }
+
+    /// For a test that ends the export. typst left alone finishes `slow_essay` in about 7 s, too close
+    /// to `ENDED_GROUP_WAIT`: a typst that nobody ended could end by itself during the wait, unseen.
+    fn longer_essay() -> String {
+        essay_with_code_lines(60_000)
+    }
+
+    fn essay_with_code_lines(lines: usize) -> String {
+        format!("{ESSAY}\n```\n{}```\n", "let a = 1;\n".repeat(lines))
     }
 
     /// A workspace with an essay in a subfolder, one image beside it and one addressed from the root,
@@ -1067,6 +1083,19 @@ mod pdf_tests {
 
         /// The same export on a task of its own, once typst is running, with pandoc's process id.
         fn start(&self, contents: String) -> (tauri::async_runtime::JoinHandle<Result<ExportOutcome, ExportError>>, u32) {
+            self.start_until(contents, "typst never started", |pid| {
+                live_in_group(pid).iter().any(|command| command.contains("typst compile"))
+            })
+        }
+
+        /// The same export on a task of its own, once `ready` accepts pandoc's process id, with that
+        /// id. Panics with `never` when that takes 60 s.
+        fn start_until(
+            &self,
+            contents: String,
+            never: &str,
+            ready: impl Fn(u32) -> bool,
+        ) -> (tauri::async_runtime::JoinHandle<Result<ExportOutcome, ExportError>>, u32) {
             let app = self.app.handle().clone();
             let (root, temp, env) = (self.root.clone(), self.temp.clone(), self.env.clone());
             let task = tauri::async_runtime::spawn(async move {
@@ -1084,9 +1113,9 @@ mod pdf_tests {
             });
             let deadline = Instant::now() + Duration::from_secs(60);
             loop {
-                assert!(Instant::now() < deadline, "typst never started");
+                assert!(Instant::now() < deadline, "{never}");
                 if let [pid] = self.app.state::<Exports>().process_ids()[..] {
-                    if live_in_group(pid).iter().any(|command| command.contains("typst compile")) {
+                    if ready(pid) {
                         return (task, pid);
                     }
                 }
@@ -1149,6 +1178,60 @@ mod pdf_tests {
                 (of == group.to_string() && !state.starts_with('Z')).then(|| words.collect::<Vec<_>>().join(" "))
             })
             .collect()
+    }
+
+    /// For a group the app has just ended: looks again until nothing in it runs, and panics with what
+    /// still does after `ENDED_GROUP_WAIT`.
+    #[track_caller]
+    fn assert_group_ends(group: u32) {
+        let deadline = Instant::now() + ENDED_GROUP_WAIT;
+        loop {
+            let live = live_in_group(group);
+            if live.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "still running after {ENDED_GROUP_WAIT:?}: {live:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `sleep` for `seconds`, leading a process group of its own.
+    fn sleeper(seconds: &str) -> std::process::Child {
+        Command::new("sleep").arg(seconds).process_group(0).spawn().unwrap()
+    }
+
+    #[test]
+    fn the_wait_for_an_ended_group_panics_with_the_command_that_still_runs_when_its_time_is_over() {
+        let mut child = sleeper("600");
+        let pid = child.id();
+        let began = Instant::now();
+        let waited = std::panic::catch_unwind(|| assert_group_ends(pid));
+        let took = began.elapsed();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let panic = waited.expect_err("the wait returned while sleep was running");
+        let message = panic.downcast_ref::<String>().unwrap();
+        assert!(message.contains("sleep 600"), "{message}");
+        assert!(took >= ENDED_GROUP_WAIT, "{took:?}");
+        println!("the wait gave up after {took:?}");
+    }
+
+    #[test]
+    fn the_wait_for_an_ended_group_returns_at_once_when_the_group_is_empty() {
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        child.wait().unwrap();
+        let began = Instant::now();
+        assert_group_ends(child.id());
+        assert!(began.elapsed() < ENDED_GROUP_WAIT);
+    }
+
+    #[test]
+    fn the_wait_for_an_ended_group_returns_when_the_group_ends_during_it() {
+        let began = Instant::now();
+        let mut child = sleeper("1");
+        assert_group_ends(child.id());
+        assert!(began.elapsed() >= Duration::from_secs(1), "it returned before sleep ended");
+        assert!(child.wait().unwrap().success());
     }
 
     fn images_in(pdf: &Path) -> usize {
@@ -1271,8 +1354,9 @@ mod pdf_tests {
         std::fs::write(case.root.join("notes/beside.png"), &whole[..whole.len() / 2]).unwrap();
         case.write_earlier_output();
         let before = tree(&case.root);
-        // Slow, so that its process id can be read; typst then refuses the image.
-        let (task, pid) = case.start(slow_essay());
+        // Slow, so that its process id can be read; typst then refuses the image. Only pandoc's id is
+        // waited for: typst can refuse and be gone between two looks, and its message below shows it ran.
+        let (task, pid) = case.start_until(slow_essay(), "no pandoc process was listed", |_| true);
         let error = tauri::async_runtime::block_on(task).unwrap().unwrap_err();
         assert!(matches!(&error, ExportError::Pandoc { code: Some(43), stderr } if stderr.contains("decode")), "{error:?}");
         case.assert_nothing_happened(&before);
@@ -1298,12 +1382,12 @@ mod pdf_tests {
             let case = Case::new(root_name);
             case.write_earlier_output();
             let before = tree(&case.root);
-            let (task, pid) = case.start(slow_essay());
+            let (task, pid) = case.start(longer_essay());
             // The old route works in the workspace itself; the new one in a folder of its own.
             assert_eq!(tree(&case.temp).is_empty(), root_name == "ro:ot");
             task.abort();
             assert!(tauri::async_runtime::block_on(task).is_err(), "the export finished before it was dropped");
-            assert_eq!(live_in_group(pid), Vec::<String>::new());
+            assert_group_ends(pid);
             case.assert_nothing_happened(&before);
         }
     }
@@ -1315,7 +1399,7 @@ mod pdf_tests {
         let mut case = Case::new("root");
         case.write_earlier_output();
         let before = tree(&case.root);
-        let (task, pid) = case.start(slow_essay());
+        let (task, pid) = case.start(longer_essay());
         let spare = crate::configure(tauri::test::mock_builder()).build(crate::context()).unwrap();
         let app = std::mem::replace(&mut case.app, spare);
         app.run_return(|app, event| {
@@ -1325,7 +1409,7 @@ mod pdf_tests {
                 }
             }
         });
-        assert_eq!(live_in_group(pid), Vec::<String>::new());
+        assert_group_ends(pid);
         case.assert_nothing_happened(&before);
         assert!(tauri::async_runtime::block_on(task).unwrap().is_err());
     }
