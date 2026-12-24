@@ -18,8 +18,11 @@ jobs:
   build:
     uses: ./.github/workflows/build-installers.yml
 
+  # The Mac launch runs even when the Windows or the Linux build failed (DECISIONS #077); without its
+  # own installer the download fails.
   launch-macos:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4

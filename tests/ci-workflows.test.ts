@@ -3,6 +3,7 @@
 // no artifact does not fail `merge-logs`, `collect` names a missing installer, and every artifact
 // keeps its name. Every file in .github/workflows is read, so a new one is covered.
 // Task 6.27 (DECISIONS #076): when `launch-windows`, `verify-dmg` and `publish` start.
+// Task 6.28 (DECISIONS #077, #078): `launch-macos` starts by the same rule.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -482,52 +483,59 @@ const BUILD_ENDS = ["failure", "cancelled", "skipped"] as const;
 const buildCall = (ends: Partial<Record<Build, Result>>): Result =>
   BUILD_ENDS.find((result) => Object.values(ends).includes(result)) ?? "success";
 
-describe("release-candidate.yml's launch-windows (task 6.27)", () => {
+const LAUNCHES = [
+  { name: "launch-windows", own: "windows", file: ".msi", others: ["macos", "linux"], titles: ["macOS", "Linux"] },
+  { name: "launch-macos", own: "macos", file: ".dmg", others: ["windows", "linux"], titles: ["Windows", "Linux"] },
+] as const;
+
+describe.each(LAUNCHES)("release-candidate.yml's $name (tasks 6.27, 6.28)", ({ name, own, file, others, titles }) => {
   const candidate = "release-candidate.yml";
-  const windows = job(candidate, "launch-windows");
+  const launch = job(candidate, name);
 
   it("waits for the three builds", () => {
     expect(rows(job("build-installers.yml", "build")).map((row) => row.name)).toEqual(BUILDS);
-    expect(windows.needs).toBe("build");
+    expect(launch.needs).toBe("build");
   });
 
   it.each(
     (["failure", "cancelled"] as const).flatMap((result) => [
-      ["the macOS build", result, { macos: result }],
-      ["the Linux build", result, { linux: result }],
-      ["both", result, { macos: result, linux: result }],
+      [`the ${titles[0]} build`, result, { [others[0]]: result }],
+      [`the ${titles[1]} build`, result, { [others[1]]: result }],
+      ["both", result, { [others[0]]: result, [others[1]]: result }],
     ] as const),
   )("starts when %s ended in %s", (_, result, ends) => {
     expect(buildCall(ends)).toBe(result);
-    expect(starts(candidate, "launch-windows", { build: buildCall(ends) })).toBe(true);
+    expect(starts(candidate, name, { build: buildCall(ends) })).toBe(true);
   });
 
   it("starts after a good build, and not once the run is cancelled", () => {
-    expect(starts(candidate, "launch-windows")).toBe(true);
+    expect(starts(candidate, name)).toBe(true);
     for (const result of ["success", "failure", "cancelled"] as const) {
-      expect(starts(candidate, "launch-windows", { build: result }, true)).toBe(false);
+      expect(starts(candidate, name, { build: result }, true)).toBe(false);
     }
   });
 
-  it("has the condition the two Linux launch jobs have", () => {
-    for (const name of ["launch-appimage", "launch-deb"]) expect(windows.if).toBe(job(candidate, name).if);
+  it("has the condition the other three launch jobs have", () => {
+    const launches = jobsIn(text(candidate)).filter(([other]) => other.startsWith("launch-") && other !== name);
+    expect(launches).toHaveLength(3);
+    for (const [, other] of launches) expect(launch.if).toBe(other.if);
   });
 
-  it("fails at the download when its .msi is missing", () => {
-    const steps = windows.steps ?? [];
+  it(`fails at the download when its ${file} is missing`, () => {
+    const steps = launch.steps ?? [];
     const download = steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
     // Downloaded by name, a missing artifact is an error; by pattern it is not.
-    expect(steps[download].with).toEqual({ name: "installer-windows", path: "dist" });
+    expect(steps[download].with).toEqual({ name: `installer-${own}`, path: "dist" });
     expect(steps[download].if).toBeUndefined();
     expect(steps.slice(0, download).map(key)).toEqual(["actions/checkout@v4"]);
   });
+});
 
-  it("is not excused, nor is any other job or step of the release candidate", () => {
-    for (const [, of] of jobsIn(text(candidate))) {
-      expect(of["continue-on-error"]).toBeUndefined();
-      expect((of.steps ?? []).filter((step) => step["continue-on-error"] !== undefined)).toEqual([]);
-    }
-  });
+it("no job or step of the release candidate is excused", () => {
+  for (const [, of] of jobsIn(text("release-candidate.yml"))) {
+    expect(of["continue-on-error"]).toBeUndefined();
+    expect((of.steps ?? []).filter((step) => step["continue-on-error"] !== undefined)).toEqual([]);
+  }
 });
 
 describe("release.yml's verify-dmg and publish (task 6.27)", () => {
