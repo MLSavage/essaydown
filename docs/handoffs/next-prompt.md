@@ -1,13 +1,13 @@
 Read docs/PRINCIPAL.md (its "Model and escalation" section applies: you are the Opus 5.6 principal; Fable only on its trigger list, with a written brief), then continue from handoff 099: `git show handoff/099:docs/handoffs/099-phase-6-6.1.g2-held-three-answers.md`. It is on `handoff/099`, two docs-only commits on top of `phase/6` at `998c257`.
 
-**State.** Phase 6. 6.7 to 6.27, 6.1 and 6.1.g1 passed. The runner is stopped, and **6.1.g2 is held on purpose**: its branch is checked out in a scratch worktree, so `ralph.sh run` stops with `'task/6.1.g2' is already used by worktree`. Do not start the runner before job 4. Michael has answered three questions (DECISIONS #077, on `handoff/099`).
+**State.** Phase 6. 6.7 to 6.27, 6.1 and 6.1.g1 passed. 6.28 and 6.29 are planned (DECISIONS #078) and the hold on 6.1.g2 is released: the runner goes 6.28, 6.29, 6.1.g2 and stops at `6.1.g2h`.
 
 Your job this session, in Michael's order:
 
 1. Run `ralph/ralph.sh status` and `ralph/ralph.sh doctor`. Give Michael the one-line state, plus the push command if `git rev-list --count origin/phase/6..phase/6` is not 0. Never push.
-2. Measure first, for the export-close test: in a scratch copy, on ARM Linux and on this Mac, does typst always end after the app closes, and how long does it take, also under load? If it ever stays open, that is an app bug: stop and tell Michael before fixing it. Confirm the handoff's list of tests that look only once, and give it to them.
-3. Plan two small tasks before 6.1.g2, in one chain, with Fable's check first: 6.28, `launch-macos` runs whatever happens to the Windows and Linux builds (a missing or failed installer still fails the gate); 6.29, the export-close test looks repeatedly for a short, fixed time, still fails if typst runs at its end, and is run many times under heavy load. The handoff says where the planning commit goes (#051) and what to run after it; the dry run must name 6.28.
-4. Release the hold as the handoff says: remove the worktree **and** delete the branch `task/6.1.g2`, which is at an old commit. Then `doctor`, restart the runner, and arm a watcher.
+2. Done (#078): typst always ended, 1.2 s at most.
+3. Done (#078). If 6.29 stops because the broken-image test's single look failed, stop and tell Michael.
+4. Done. From 6.29's integrated commit, before the push, run its three tests many times under heavy load on this Mac, in a scratch copy, and give Michael the Mac and the ARM Linux counts.
 5. At `HUMAN_GATE 6.1.g2h`, stop before the CI push. From 6.1.g2's commit, in scratch copies on the Mini (never in `.wt`, throwaway HOME, nothing in /Applications): the full Intel/AMD AppImage and .deb (both tools byte-identical, launched, PDF), the universal .dmg (both architectures, launched, PDF), and the Mac tests. If the AppImage still fails, stop: no third repair without Michael; give them options, including shipping only the .deb. Then give them the push command, what passed and where (each Linux result says Intel/AMD or ARM), and what is still untested.
 6. After the gate, read every job of both workflows at that commit by its own conclusion; if any failed, report it and do not start 6.2 (#074). No free Mac is transient, but tell Michael each time; 6.1 needs GitHub to build and launch the .dmg.
 7. At 6.2r: the three tasks its row names; the release byte check, which must block publishing; whether the AppImage packaging tool can be pinned to one verified version (#077); and ask about 6.verify's gate (backlog).
