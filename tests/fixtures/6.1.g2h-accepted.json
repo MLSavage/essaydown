@@ -1,0 +1,21 @@
+{
+  "attempt": 3,
+  "run_id": "51912231454",
+  "ref": "ci/6.1.g2/a3",
+  "sha": "7158f29856ed521b061195b84a5da87f5c6fc83f",
+  "run_url": "https://github.com/MLSavage/essaydown/actions/runs/51912231454",
+  "workflow": "release-candidate.yml",
+  "artifacts": [
+    {
+      "name": "installers",
+      "sha256": "6048a698c4947d1e15659180daadb2fbbc6d69e5135efe174e4152ef7afcd2cc",
+      "bytes": 393593493
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "sha256": "a0c971ef7845da1319ee285ea3176b2ab9918856e981519525d46f92306ae604",
+      "bytes": 401
+    }
+  ],
+  "recorded_at": "2026-12-26T07:28:28.459Z"
+}

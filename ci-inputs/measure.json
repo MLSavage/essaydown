@@ -1,0 +1,21 @@
+{
+  "_note": "The producer of the rc1 installers measure.yml measures (task 6.2), copied from the accepted record of gate 6.1.g2h. An artifact sha256 is the gate digest of the downloaded artifact folder (digestDir in ralph/lib/util.mjs), not the digest of the zip GitHub stores.",
+  "producer": {
+    "run_id": "51912231454",
+    "sha": "7158f29856ed521b061195b84a5da87f5c6fc83f",
+    "ref": "ci/6.1.g2/a3",
+    "workflow": "release-candidate.yml"
+  },
+  "artifacts": [
+    {
+      "name": "installers",
+      "sha256": "6048a698c4947d1e15659180daadb2fbbc6d69e5135efe174e4152ef7afcd2cc",
+      "bytes": 393593493
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "sha256": "a0c971ef7845da1319ee285ea3176b2ab9918856e981519525d46f92306ae604",
+      "bytes": 401
+    }
+  ]
+}

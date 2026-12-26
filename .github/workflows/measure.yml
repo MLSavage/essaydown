@@ -1,0 +1,366 @@
+# measure.yml (task 6.2) — on a ci/** ref: take the rc1 installers from the one run that
+# ci-inputs/measure.json names, refuse them unless every hash matches, and on each of the three
+# systems install them and measure: one-workflow, sentences.cases.json inside the real webview, and
+# screenshots of essay-fixture in the rendered view. Nothing here builds an installer.
+#
+# macOS: a release build holds no WebDriver server (PRD §4: debug and test builds only), and
+# WKWebView has no external driver, so the installed app can be launched and made to export but not
+# driven. The three measures there run against a debug build of the producer's commit, in the same
+# system WKWebView. Every result folder's app.json says which of the two it was measured on.
+name: Measure
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  producer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned tool versions (docker/versions.env)
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Read the producer run from ci-inputs/measure.json
+        id: producer
+        run: node -p '"run_id=" + require("./ci-inputs/measure.json").producer.run_id' >> "$GITHUB_OUTPUT"
+
+      - name: The producer run is the one named
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.producer.outputs.run_id }}
+        run: |
+          set -e
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" > run.json
+          node scripts/measure.ts run ci-inputs/measure.json run.json
+
+      - name: Download the installers from the producer run
+        uses: actions/download-artifact@v4
+        with:
+          name: installers
+          path: producer/installers
+          run-id: ${{ steps.producer.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download SHA256SUMS.txt from the producer run
+        uses: actions/download-artifact@v4
+        with:
+          name: SHA256SUMS.txt
+          path: producer/SHA256SUMS.txt
+          run-id: ${{ steps.producer.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify the producer artifacts and write the manifest
+        run: node scripts/measure.ts manifest ci-inputs/measure.json producer producer-manifest/producer-manifest.json
+
+      - name: Upload producer-manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: producer-manifest
+          path: producer-manifest
+          if-no-files-found: error
+
+  measure:
+    needs: producer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: ubuntu-latest
+          - os: macos-26
+            artifact: macos-latest
+          - os: windows-2025
+            artifact: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned tool versions (docker/versions.env)
+        shell: bash
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pnpm ${{ env.PNPM_VERSION }}
+        shell: bash
+        run: npm install -g "pnpm@${PNPM_VERSION}"
+
+      - name: Read the producer run from ci-inputs/measure.json
+        id: producer
+        shell: bash
+        run: |
+          node -p '"run_id=" + require("./ci-inputs/measure.json").producer.run_id' >> "$GITHUB_OUTPUT"
+          node -p '"sha=" + require("./ci-inputs/measure.json").producer.sha' >> "$GITHUB_OUTPUT"
+
+      - name: Download the installers from the producer run
+        uses: actions/download-artifact@v4
+        with:
+          name: installers
+          path: producer/installers
+          run-id: ${{ steps.producer.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download SHA256SUMS.txt from the producer run
+        uses: actions/download-artifact@v4
+        with:
+          name: SHA256SUMS.txt
+          path: producer/SHA256SUMS.txt
+          run-id: ${{ steps.producer.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      # Before anything from the download is installed or run.
+      - name: Verify the producer artifacts
+        shell: bash
+        run: node scripts/measure.ts verify ci-inputs/measure.json producer
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust toolchain ${{ env.RUST_TOOLCHAIN }}
+        shell: bash
+        run: |
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal --no-self-update
+          rustup default "${RUST_TOOLCHAIN}"
+
+      - name: Install the .deb, a display server and tauri-driver (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth webkit2gtk-driver poppler-utils
+          sudo apt-get install -y "$(realpath producer/installers/*.deb)"
+          cargo install tauri-driver --version "${TAURI_DRIVER_VERSION}" --locked
+          echo "ESSAYDOWN_APP_BINARY=/usr/bin/desktop" >> "$GITHUB_ENV"
+          echo "APP_KIND=installed-deb" >> "$GITHUB_ENV"
+
+      - name: Install the .msi, poppler and tauri-driver (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install poppler --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco exited $LASTEXITCODE" }
+          $msi = (Get-Item producer/installers/*.msi).FullName
+          $log = Join-Path $env:RUNNER_TEMP 'msi.log'
+          $install = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            Get-Content $log -Tail 80
+            throw "msiexec exited $($install.ExitCode)"
+          }
+          cargo install tauri-driver --version "$env:TAURI_DRIVER_VERSION" --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo install exited $LASTEXITCODE" }
+          $app = Join-Path $env:ProgramFiles 'Essay Down/desktop.exe'
+          "ESSAYDOWN_APP_BINARY=$app" >> $env:GITHUB_ENV
+          "APP_KIND=installed-msi" >> $env:GITHUB_ENV
+          "ESSAYDOWN_E2E_DRIVER=external" >> $env:GITHUB_ENV
+
+      # Before the setting below, so that a broken app can be told from a test tool that cannot
+      # connect to it (DECISIONS #080). The launch and the export are release-candidate.yml's
+      # `launch-windows`. A WebView2 process left over from them was started without the setting and
+      # could break the connection by itself, so none may remain.
+      - name: Launch the installed app and export a PDF (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $conf = Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $version = $conf.version
+          $dir = Join-Path $env:ProgramFiles 'Essay Down'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'measure-out/one-workflow'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $log = Join-Path $out 'installed-app.log'
+          try {
+            & {
+              $marker = Join-Path $env:RUNNER_TEMP 'marker-msi'
+              $app = Start-Process (Join-Path $dir 'desktop.exe') -ArgumentList '--launch-marker', "`"$marker`"" -PassThru
+              foreach ($second in 1..90) {
+                if ((Test-Path $marker) -and (Get-Item $marker).Length -gt 0) { break }
+                Start-Sleep -Seconds 1
+              }
+              Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+              $found = if (Test-Path $marker) { Get-Content $marker -Raw } else { '' }
+              if ($found -ne $version) { throw "expected a launch marker holding $version, found '$found'" }
+              "launched and wrote its marker ($found)"
+              node scripts/export-smoke.mjs (Join-Path $env:RUNNER_TEMP 'export-msi') (Join-Path $dir 'desktop.exe')
+              if ($LASTEXITCODE -ne 0) { throw "export-smoke exited $LASTEXITCODE" }
+            } 2>&1 | Tee-Object -FilePath $log
+          } catch {
+            "$_" | Add-Content $log
+            throw
+          }
+          # The app and the WebView2 processes it started, found by the name or the data folder on
+          # their command lines; other programs' WebView2 processes are left alone.
+          $mine = "--webview-exe-name=desktop\.exe|$([regex]::Escape($conf.identifier))"
+          $running = {
+            Get-CimInstance Win32_Process -Filter "Name = 'desktop.exe' OR Name = 'msedgewebview2.exe'" |
+              Where-Object { $_.Name -eq 'desktop.exe' -or $_.CommandLine -match $mine }
+          }
+          foreach ($second in 1..30) {
+            $left = @(& $running)
+            if ($left.Count -eq 0) { break }
+            $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 1
+          }
+          $left = @(& $running)
+          if ($left.Count -ne 0) {
+            throw "still running after 30 seconds: $(($left | ForEach-Object { "$($_.Name) $($_.ProcessId)" }) -join ', ')"
+          }
+
+      # The runner's user is an administrator, so the app runs elevated, and an elevated WebView2
+      # takes extra browser arguments from the machine-wide policy only, not from the variable
+      # msedgedriver sets (actions/runner-images#14738). Without this no session can be made.
+      - name: Let msedgedriver reach the installed app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name 'desktop.exe' -Value '--remote-debugging-port=0 --remote-allow-origins=*' -PropertyType String -Force
+
+      - name: Install from the .dmg, launch it and export a PDF (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          brew install poppler
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          mount="$(mktemp -d)"
+          hdiutil attach producer/installers/*.dmg -nobrowse -readonly -mountpoint "$mount"
+          cp -R "$mount/Essay Down.app" /Applications/
+          hdiutil detach "$mount"
+          app="/Applications/Essay Down.app"
+          out="$GITHUB_WORKSPACE/measure-out/one-workflow"
+          mkdir -p "$out"
+          trap 'pkill -f "$app/Contents/MacOS" || true' EXIT
+          # No `||` after this group: it would switch `set -e` off inside it, and a failed launch
+          # would be hidden by a passing export. `shell: bash` has pipefail on.
+          {
+            bash scripts/launch-smoke.sh "$RUNNER_TEMP/marker-dmg" "$version" open -n "$app" --args
+            pkill -f "$app/Contents/MacOS" || true
+            node scripts/export-smoke.mjs "$RUNNER_TEMP/export-dmg" open -n "$app" --args
+          } 2>&1 | tee "$out/installed-app.log"
+
+      - name: Check out the producer's commit (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.producer.outputs.sha }}
+          path: producer-source
+
+      - name: Build a debug app of the producer's commit (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          pnpm --dir producer-source install --frozen-lockfile
+          pnpm --dir producer-source --filter @essaydown/desktop build
+          cargo build --manifest-path producer-source/Cargo.toml -p desktop --features custom-protocol
+          echo "ESSAYDOWN_APP_BINARY=$GITHUB_WORKSPACE/producer-source/target/debug/desktop" >> "$GITHUB_ENV"
+          echo "APP_KIND=debug-build-of-producer-commit" >> "$GITHUB_ENV"
+
+      - name: Record the app to measure
+        id: ready
+        shell: bash
+        env:
+          PRODUCER_SHA: ${{ steps.producer.outputs.sha }}
+        run: |
+          set -e
+          for measure in one-workflow segmenter screenshots; do
+            node scripts/measure.ts record "measure-out/$measure/app.json" "$ESSAYDOWN_APP_BINARY" "$APP_KIND" "$PRODUCER_SHA"
+          done
+
+      # One failing measure does not hide the other two, and still fails the job.
+      - name: Run one-workflow
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        shell: bash
+        env:
+          ESSAYDOWN_MEASURE_OUT: ${{ github.workspace }}/measure-out/one-workflow
+        run: |
+          prefix=""
+          if [ "$RUNNER_OS" = "Linux" ]; then prefix="xvfb-run -a"; fi
+          $prefix pnpm --filter @essaydown/e2e-shell exec wdio run ./wdio.measure.conf.ts --spec ./test/one-workflow.spec.ts 2>&1 | tee "$ESSAYDOWN_MEASURE_OUT/wdio.log"
+
+      - name: Run sentences.cases.json in the webview
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        shell: bash
+        env:
+          ESSAYDOWN_MEASURE_OUT: ${{ github.workspace }}/measure-out/segmenter
+        run: |
+          prefix=""
+          if [ "$RUNNER_OS" = "Linux" ]; then prefix="xvfb-run -a"; fi
+          $prefix pnpm --filter @essaydown/e2e-shell exec wdio run ./wdio.measure.conf.ts --spec ./measure/segmenter.spec.ts 2>&1 | tee "$ESSAYDOWN_MEASURE_OUT/wdio.log"
+
+      - name: Capture essay-fixture in the rendered view
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        shell: bash
+        env:
+          ESSAYDOWN_MEASURE_OUT: ${{ github.workspace }}/measure-out/screenshots
+        run: |
+          prefix=""
+          if [ "$RUNNER_OS" = "Linux" ]; then prefix="xvfb-run -a"; fi
+          $prefix pnpm --filter @essaydown/e2e-shell exec wdio run ./wdio.measure.conf.ts --spec ./measure/screenshots.spec.ts 2>&1 | tee "$ESSAYDOWN_MEASURE_OUT/wdio.log"
+
+      - name: Upload one-workflow-results-${{ matrix.artifact }}
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-workflow-results-${{ matrix.artifact }}
+          path: measure-out/one-workflow
+          if-no-files-found: ignore
+
+      - name: Upload segmenter-results-${{ matrix.artifact }}
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: segmenter-results-${{ matrix.artifact }}
+          path: measure-out/segmenter
+          if-no-files-found: ignore
+
+      - name: Upload screenshots-${{ matrix.artifact }}
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.artifact }}
+          path: measure-out/screenshots
+          if-no-files-found: ignore
+
+  # One artifact per measure, a folder per system inside it. It runs whatever the systems found.
+  merge:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/upload-artifact/merge@v4
+        if: always()
+        with:
+          name: one-workflow-results
+          pattern: one-workflow-results-*
+          separate-directories: true
+
+      - uses: actions/upload-artifact/merge@v4
+        if: always()
+        with:
+          name: segmenter-results
+          pattern: segmenter-results-*
+          separate-directories: true
+
+      - uses: actions/upload-artifact/merge@v4
+        if: always()
+        with:
+          name: screenshots
+          pattern: screenshots-*
+          separate-directories: true
