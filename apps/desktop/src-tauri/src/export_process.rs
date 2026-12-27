@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The name every working folder starts with, and no other folder of this app or its tests does.
 pub(crate) const PREFIX: &str = "essaydown-pdf-work-";
@@ -21,6 +21,33 @@ pub(crate) const PREFIX: &str = "essaydown-pdf-work-";
 /// Held locked for as long as the folder is in use. The system lets go of the lock when its holders
 /// are gone, however they went, so a free lock means a folder nobody uses.
 const LOCK: &str = "essaydown.lock";
+
+/// How long [`remove`] keeps trying, 50 ms apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Limit {
+    Tries(u32),
+    Until(Instant),
+}
+
+/// About a second: a process killed a moment ago may still be finishing a write in the folder, and
+/// on Windows a scanner may hold one of its files. Not longer, because an export's result is
+/// returned only after its folder is removed.
+const USUAL: Limit = Limit::Tries(20);
+
+/// How long a closing app on Windows keeps trying, for all its exports together. Windows does not
+/// remove a folder a process works in, `end_tree` waits for pandoc and not for its typst, and typst
+/// was seen to outlive pandoc by more than a second (DECISIONS #082). No later moment of this app
+/// would remove the folder, and nobody waits for a result.
+const CLOSING_ON_WINDOWS: Duration = Duration::from_secs(10);
+
+/// The limit for the folders of an app that closes, from `now` on.
+fn closing_limit(windows: bool, now: Instant) -> Limit {
+    if windows {
+        Limit::Until(now + CLOSING_ON_WINDOWS)
+    } else {
+        USUAL
+    }
+}
 
 /// The three POSIX calls `std` does not offer; it links the library they are in.
 #[cfg(unix)]
@@ -40,6 +67,8 @@ mod posix {
 pub(crate) struct WorkFolder {
     path: PathBuf,
     lock: Option<File>,
+    /// For the removal on drop, the only one a folder gets.
+    limit: Limit,
 }
 
 impl WorkFolder {
@@ -55,7 +84,7 @@ impl WorkFolder {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 created => created?,
             }
-            let mut folder = WorkFolder { path, lock: None };
+            let mut folder = WorkFolder { path, lock: None, limit: USUAL };
             let lock = match File::create(folder.path.join(LOCK)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 opened => opened?,
@@ -91,18 +120,28 @@ impl Drop for WorkFolder {
     fn drop(&mut self) {
         // Closed first: Windows does not remove a folder with an open file in it.
         self.lock = None;
-        remove(&self.path);
+        remove(&self.path, self.limit);
     }
 }
 
-/// Removes a folder, trying again for up to a second: a process killed a moment ago may still be
-/// finishing a write in it, and on Windows a scanner may hold one of its files.
-fn remove(path: &Path) {
-    for _ in 0..20 {
+/// Removes a folder, trying again until `limit`; always tries once.
+fn remove(path: &Path, limit: Limit) {
+    #[cfg(test)]
+    tests::note_removal(path, limit);
+    let mut tries = 0;
+    loop {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return,
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+        tries += 1;
+        let over = match limit {
+            Limit::Tries(most) => tries >= most,
+            Limit::Until(end) => Instant::now() >= end,
+        };
+        if over {
+            return;
         }
     }
 }
@@ -143,7 +182,7 @@ pub(crate) fn remove_stale(temp: &Path) {
             }
             PathBuf::from(claimed)
         };
-        remove(&path);
+        remove(&path, USUAL);
     }
 }
 
@@ -156,10 +195,20 @@ struct Run {
 impl Run {
     /// Ends the process if it still runs, then removes the folder. Doing it twice does nothing.
     fn end(&mut self) {
+        self.end_process();
+        self.folder = None;
+    }
+
+    fn end_process(&mut self) {
         if let Some(child) = self.child.take() {
             end_tree(child);
         }
-        self.folder = None;
+    }
+
+    fn remove_folder(&mut self, limit: Limit) {
+        if let Some(mut folder) = self.folder.take() {
+            folder.limit = limit;
+        }
     }
 }
 
@@ -238,12 +287,24 @@ impl Exports {
         Ok(Started { exports: self, run, stdin, stderr })
     }
 
-    /// Ends every running export and lets no other start.
+    /// Ends every running export and lets no other start. For the closing app: see `closing_limit`.
     pub(crate) fn end_all(&self) {
+        self.end_all_on(cfg!(windows));
+    }
+
+    fn end_all_on(&self, windows: bool) {
         let mut registry = self.0.lock().unwrap();
         registry.closing = true;
-        for run in &registry.runs {
-            run.lock().unwrap().end();
+        // All processes first, so that a folder that stays cannot use up the shared time while
+        // another export still runs. The locks are held throughout: an export that sees its process
+        // gone would otherwise remove its folder itself, with the usual limit.
+        let mut runs: Vec<_> = registry.runs.iter().map(|run| run.lock().unwrap()).collect();
+        for run in &mut runs {
+            run.end_process();
+        }
+        let limit = closing_limit(windows, Instant::now());
+        for run in &mut runs {
+            run.remove_folder(limit);
         }
     }
 
@@ -387,6 +448,218 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    thread_local! {
+        static REMOVALS: std::cell::RefCell<Vec<(PathBuf, Limit)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Called by `remove`, on the thread of the test that led to it.
+    pub(super) fn note_removal(path: &Path, limit: Limit) {
+        REMOVALS.with_borrow_mut(|removals| removals.push((path.to_path_buf(), limit)));
+    }
+
+    /// The removals on this test's thread since the last call.
+    fn removals() -> Vec<(PathBuf, Limit)> {
+        REMOVALS.take()
+    }
+
+    /// A process that outlasts every test here unless it is ended.
+    fn long_process() -> Command {
+        let mut command = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        command.args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"] });
+        command
+    }
+
+    /// In the plain spelling of `temp`, as the app has it.
+    fn start_long<'a>(exports: &'a Exports, temp: &Temp) -> Started<'a> {
+        let plain = plain_path(&temp.0).unwrap();
+        exports.start(long_process(), Some(Path::new(&plain))).unwrap()
+    }
+
+    fn folder_of(started: &Started) -> PathBuf {
+        started.run.lock().unwrap().folder.as_ref().unwrap().path().to_path_buf()
+    }
+
+    /// Keeps `folder` from being removed until dropped.
+    struct Hold {
+        #[cfg(unix)]
+        shut: PathBuf,
+        #[cfg(windows)]
+        _open: File,
+    }
+
+    impl Hold {
+        /// A file in a subfolder nobody may change.
+        #[cfg(unix)]
+        fn new(folder: &Path) -> Hold {
+            use std::os::unix::fs::PermissionsExt;
+            let shut = folder.join("shut");
+            std::fs::create_dir(&shut).unwrap();
+            std::fs::write(shut.join("a.png"), "x").unwrap();
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+            Hold { shut }
+        }
+
+        /// A file opened without sharing.
+        #[cfg(windows)]
+        fn new(folder: &Path) -> Hold {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut options = OpenOptions::new();
+            Hold { _open: options.write(true).create(true).share_mode(0).open(folder.join("a.png")).unwrap() }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_removal_with_a_longer_limit_goes_on_until_the_folder_can_be_removed() {
+        let temp = Temp::new("longer");
+        let folder = temp.0.join("held");
+        std::fs::create_dir(&folder).unwrap();
+        let hold = Hold::new(&folder);
+        // Longer than the usual tries last.
+        let held = Duration::from_millis(1500);
+        let begun = Instant::now();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(held);
+            drop(hold);
+        });
+        remove(&folder, Limit::Until(begun + Duration::from_secs(30)));
+        let took = begun.elapsed();
+        release.join().unwrap();
+        assert!(!folder.exists());
+        assert!(took >= held, "removed while it was held, after {took:?}");
+        assert!(took < Duration::from_secs(15), "went on after the folder could be removed: {took:?}");
+    }
+
+    #[test]
+    fn a_removal_gives_up_at_its_limit() {
+        let temp = Temp::new("limit");
+        let folder = temp.0.join("held");
+        std::fs::create_dir(&folder).unwrap();
+        let hold = Hold::new(&folder);
+        let limit = Duration::from_millis(1500);
+        let begun = Instant::now();
+        remove(&folder, Limit::Until(begun + limit));
+        let took = begun.elapsed();
+        assert!(folder.exists());
+        assert!(took >= limit, "gave up early, after {took:?}");
+        assert!(took < Duration::from_secs(15), "went on past its limit: {took:?}");
+        drop(hold);
+    }
+
+    #[test]
+    fn a_closing_app_has_ten_seconds_on_windows_and_the_usual_limit_elsewhere() {
+        let now = Instant::now();
+        assert_eq!(closing_limit(true, now), Limit::Until(now + Duration::from_secs(10)));
+        assert_eq!(closing_limit(false, now), Limit::Tries(20));
+        assert_eq!(USUAL, Limit::Tries(20));
+    }
+
+    #[test]
+    fn route_end_all_uses_the_closing_limit_once_for_all_exports() {
+        for windows in [true, false] {
+            let temp = Temp::new("route-closing");
+            let exports = Exports::default();
+            let one = start_long(&exports, &temp);
+            let two = start_long(&exports, &temp);
+            let folders = [folder_of(&one), folder_of(&two)];
+            removals();
+            let before = Instant::now();
+            exports.end_all_on(windows);
+            let after = Instant::now();
+            let done = removals();
+            assert_eq!(done.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), folders);
+            assert_eq!(done[0].1, done[1].1, "each export got a limit of its own");
+            match done[0].1 {
+                Limit::Until(end) if windows => {
+                    assert!((before + CLOSING_ON_WINDOWS..=after + CLOSING_ON_WINDOWS).contains(&end));
+                }
+                limit => assert!(!windows && limit == USUAL, "windows: {windows}, {limit:?}"),
+            }
+            assert_eq!(temp.names(), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn end_all_uses_the_limit_of_the_system_it_runs_on() {
+        let temp = Temp::new("route-system");
+        let exports = Exports::default();
+        let _started = start_long(&exports, &temp);
+        removals();
+        exports.end_all();
+        let done = removals();
+        assert_eq!(done.len(), 1);
+        assert_eq!(matches!(done[0].1, Limit::Until(_)), cfg!(windows));
+    }
+
+    #[test]
+    fn a_folder_end_all_gave_up_on_is_not_tried_again() {
+        let temp = Temp::new("one-round");
+        let exports = Exports::default();
+        let started = start_long(&exports, &temp);
+        let folder = folder_of(&started);
+        let hold = Hold::new(&folder);
+        removals();
+        exports.end_all_on(false);
+        assert!(folder.exists(), "nothing held the folder");
+        drop(started);
+        assert_eq!(removals(), [(folder, USUAL)]);
+        drop(hold);
+    }
+
+    #[test]
+    fn route_remove_stale_uses_the_usual_limit() {
+        let temp = Temp::new("route-stale");
+        std::fs::create_dir(temp.0.join(format!("{PREFIX}1-1-0"))).unwrap();
+        removals();
+        remove_stale(&temp.0);
+        assert_eq!(removals().iter().map(|(_, limit)| *limit).collect::<Vec<_>>(), [USUAL]);
+        assert_eq!(temp.names(), Vec::<String>::new());
+    }
+
+    /// Unix only: on Windows a killed process has an exit code like any other, so `wait` leaves the
+    /// folder to the drop of `Started` there.
+    #[test]
+    #[cfg(unix)]
+    fn route_waiter_wait_uses_the_usual_limit_for_an_export_killed_from_outside() {
+        let temp = Temp::new("route-waiter");
+        let exports = Exports::default();
+        let started = start_long(&exports, &temp);
+        let folder = folder_of(&started);
+        removals();
+        // SAFETY: `kill` takes two integers and touches no memory of this process.
+        unsafe { posix::kill(exports.process_ids()[0] as i32, posix::SIGKILL) };
+        assert_eq!(started.waiter().wait().unwrap().code(), None);
+        assert_eq!(removals(), [(folder, USUAL)]);
+    }
+
+    #[test]
+    fn route_dropped_started_uses_the_usual_limit() {
+        let temp = Temp::new("route-started");
+        let exports = Exports::default();
+        let started = start_long(&exports, &temp);
+        let folder = folder_of(&started);
+        removals();
+        drop(started);
+        assert_eq!(removals(), [(folder, USUAL)]);
+    }
+
+    #[test]
+    fn route_dropped_work_folder_uses_the_usual_limit() {
+        let temp = Temp::new("route-folder");
+        let folder = WorkFolder::create(&temp.0).unwrap();
+        let path = folder.path().to_path_buf();
+        removals();
+        drop(folder);
+        assert_eq!(removals(), [(path, USUAL)]);
     }
 
     #[test]

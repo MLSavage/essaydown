@@ -2,6 +2,8 @@ mod coach_key;
 mod commands;
 mod export;
 mod export_check;
+#[cfg(test)]
+mod export_close_tests;
 mod export_process;
 mod launch_marker;
 mod menu;
