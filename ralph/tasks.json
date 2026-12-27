@@ -7753,12 +7753,150 @@
   "targetBranch": "phase/6"
  },
  {
-  "id": "6.3",
-  "model": "sonnet",
-  "description": "Final cross-platform verification: layout parity assertions added to one-workflow (heading count, editor column width, no horizontal overflow); generate candidate per-OS baseline PNGs of essay-fixture from the post-fix build (via the CI gate, which builds the post-fix app in the same workflow run rather than consuming rc artifacts) into e2e/shell/baselines/candidate/.",
-  "acceptance": "Parity assertions pass in the container; Linux candidate baseline generated locally.",
+  "id": "6.2.1",
+  "model": "opus",
+  "description": "Windows: closing the app during a PDF export removes the export's working folder even when typst takes a few seconds to end (DECISIONS #081, #082, #083 answer 1; Michael: \"On Windows only, and only when the app closes, keep trying for up to 10 seconds. Everything else keeps the 1-second limit.\"). CAUSE, MEASURED on GitHub Windows: `end_tree` in apps/desktop/src-tauri/src/export_process.rs waits for pandoc and not for typst, and `remove` gives up after about 1 s; typst outlived pandoc by 1031 ms and the empty folder stayed. FIX, in that file only: the route of `Exports::end_all` (the app closing) removes a run's folder with a limit of 10 s on Windows, counted once for the whole closing and not per run, and stops as soon as the folder is gone. Every other route keeps today's 20 tries, 50 ms apart, on every system: `remove_stale`, an export killed from outside (`Waiter::wait`), a dropped `Started` (which is also how a finished or failed export's folder goes), and `WorkFolder`'s own drop. Closing on macOS and Linux keeps them too. After `end_all` gives up, the folder's own drop does not start a second round. The limit is one named constant with its reason, returned by a function of `windows: bool` that is called with `cfg!(windows)`, so a test here asserts 10 s for Windows and the usual limit otherwise. TESTS: (A) for every system, the removal with a longer limit keeps trying while the folder cannot be removed, ends soon after it can, and gives up at its limit; the limit is passed in, so the test stays short. (B) which limit each route uses is asserted by name for all five routes. (C) the Windows proof, in a file of its own under `#[cfg(test)]`, with only the helper program's command chosen per system, so that this container compiles and runs it (here it passes on old and new code alike and proves only that it compiles), using only names that export_process.rs already has at this task's base, so that the same file also compiles against the old code: a program the TEST starts, not the export's process (`taskkill /T` would end that one's children), has the export's working folder as its current directory and stays there for 2 to 3 s after `end_all` is called; then the folder is gone when `end_all` returns. A second case there: with such a program in the folder, dropping the `Started` returns while that program still runs. This container cannot run (C) on Windows: say so in the journal, never claim that it passed there; the principal runs it on GitHub Windows on the old code, where the first case must fail, and on the new, where both must pass. `e2e/shell/test/export-close.spec.ts` and its 5 s limit do not change, and its passing is not proof. MICHAEL'S RULE: no test is skipped and no test's time limit is changed; a test that times out is journaled, and the task stops without the promise. Each attempt appends its own `- [6.2.1] ` journal line (lesson [1.29]).",
+  "acceptance": "(A) and (B) pass here; two mutations, each reverted and quoted in the journal: the closing route given the short limit turns (B) red, and any other route given the long one turns (B) red. (C) compiles and passes here, and the journal names what it uses from export_process.rs and says it was not run on Windows. `git diff` touches export_process.rs, the new test file and its one `mod` line, the journal and lessons; export-close.spec.ts is unchanged; no new dependency. `scripts/check` green.",
   "dependencies": [
    "6.2r"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.2",
+  "model": "opus",
+  "description": "An image file dropped from the desktop on the essay in the normal (rendered) view goes into the essay; any other dropped file does nothing, anywhere in the window (DECISIONS #083 answer 5; docs/PLATFORM-NOTES.md P5, P6; PRD task 2.6 promises paste and drag). CAUSE, READ: `dragDropEnabled` is not set for the window, so it is on; tauri-runtime-wry 2.11.4 answers every native drop as handled, and `handleDrop` in apps/desktop/src/workspace/image-paste.ts never gets one. FIX: (1) `\"dragDropEnabled\": false` on the window in apps/desktop/src-tauri/tauri.conf.json. That also removes what blocks every other file today: the webview may then open a dropped file in place of the app and lose unsaved text, and CodeMirror reads any dropped file into the source as text. So (2) one guard for the whole window, installed once at start. Michael: \"Only an image dropped on the essay in the normal view is used. Any other dropped file does nothing, anywhere in the window, including source view and text boxes.\" and \"Pasting, dragging text and the app's own drags still work.\" What the guard does: a drag that carries files (`types` holds `Files`; the files themselves may not be readable before the drop) is accepted on dragenter and dragover, so that the drop reaches the page; a drop with files is let through to the editor only when its target is inside the rendered essay and at least one file is an image by the rule paste already uses (`image/…`), and is otherwise stopped before CodeMirror, ProseMirror or a text box sees it, with its default action prevented; with images and other files together the images are used and the rest ignored, as for paste; a drop the editor did not take has its default prevented at the end. The guard must not prevent the default of the image drop beforehand, because both editors skip an event whose default is already prevented. An open dialog over the essay is not the essay. A web address dropped outside a text field must not replace the page either, for the same reason. A drag that began inside the page (selected text, the image in the essay) is left alone, and `handleDrop` does nothing while `view.dragging` is set, so that moving an image inside the essay never saves a second copy. (3) How an image is saved does not change. The rest of backlog U12 stays open; its part `handleDrop has no spec` is discharged here. This container cannot make a native drop: say so in the journal and do not call the bug fixed; Michael drops real files on a Mac and on Linux at 6.2.10, and on Windows before 6.3v. MICHAEL'S RULE: no test is skipped and no test's time limit is changed. Each attempt appends its own `- [6.2.2] ` journal line (lesson [1.29]).",
+  "acceptance": "The setting is tested by itself: in tauri.conf.json, and in Rust on the window configuration of the app's existing `crate::context()`, with no second `generate_context!`. A shell spec, with unsaved text typed first in each case, drops an image, a PDF and a text file on the essay, in source view, and outside both, and also on a text box and on an open dialog; each case asserts that the event's default was prevented (a simulated drop never opens a file, so surviving text alone proves nothing), the page is the same one, the unsaved text is there byte for byte, and assets/ gains one file and the essay one image in the one case image on the essay, and nothing in every other. Unit tests cover the guard's decisions and the order of the listeners, a mixed drop, several images, no image, a web address, and `view.dragging` set. Still working, each with a test: pasting an image and text, dragging selected text in both views as far as it can be simulated (the journal says what could not be), and the existing tests and specs of Outline, Rewrite and Reorder, green and unedited; a unit test asserts that the guard listens to no pointer or keyboard event, which is all their `@dnd-kit` sensors use. Mutations, each reverted and quoted: the setting removed, the guard not installed, and the guard preventing the image drop beforehand each turn a test red. The spec is run on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), each as one foreground call bounded by `timeout 540`, both summaries quoted. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.1"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.3",
+  "model": "sonnet",
+  "description": "The Replace dialog has its own words for a file that could not be read when the essay was opened and can be read now (DECISIONS #075, #083 answer 2, #084; Michael approved the text, and it is final). Today that case (`bothKeptNotice` in apps/desktop/src/workspace/sidecar-sync.ts, `problem: \"unsupported\", held: false`) shows \"Replace the file this version cannot read?\", which is not true there. `SidecarRefusal` gets one required field that says the file can be read now, true only in `bothKeptNotice`; do not add a `SidecarProblem` value, because that type also describes parse results. `ConfirmReplaceSidecar.tsx` then shows, with `{path}` as the dialog already shows it: title \"Replace the file that can now be read?\"; first paragraph \"`{path}` could not be read when the essay was opened, and can be read now. Essay Down cannot save the questions, rewrites and notes you added since then until it is replaced. To use the file instead, choose Cancel, undo or remove the ones you added, then open the essay again.\"; second paragraph \"What is lost from the app: Earlier questions, rewrites, saved variants and unplaced notes are only in that file, and will no longer show in the app.\" The \"What is kept\" and copy paragraphs and both buttons are the ones the dialog has for `held: false`, with \"that file\". The two existing versions of the dialog stay word for word. Two messages in sidecar-sync.ts promise the same removal, and a saved rewrite variant has no delete button, so one sentence changes in each and nothing else: in `bothKeptNotice`, \"To use the file instead, undo or remove yours, then open the essay again.\"; in `additionsNotice`, \"To leave without them, undo or remove them first.\" What Cancel and Replace do does not change, and the essay is never touched. If a test of either route below fails on today's behaviour, stop without the promise and journal it: the approved words promise that route. Each attempt appends its own `- [6.2.3] ` journal line (lesson [1.29]).",
+  "acceptance": "tests/sidecar-rescue.test.ts asserts the whole text of the dialog, title, every paragraph and buttons, for the new case and for each existing combination of `problem` and `held`; the dialog's existing strings are unchanged in `git diff`. The whole text of both changed messages is asserted. tests/sidecar-at-open.test.ts covers two routes, each once with an added question that is removed and once with a saved rewrite variant taken back by Undo. Route 1, a file unreadable at opening and readable now: the dialog shows the new text; after Cancel, with the addition taken back and the essay opened again, the file's own questions show and its bytes are unchanged. Route 2, a file that still cannot be read: leaving is refused with `additionsNotice` while the addition is there, and goes ahead once it is taken back, with the file's bytes unchanged. e2e/shell/test/sidecar-at-open.spec.ts asserts the new title and first paragraph where it opens this dialog, and is run on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), each as one foreground call bounded by `timeout 540`, both summaries quoted. Mutation, reverted and quoted: the new field false in `bothKeptNotice` turns the words test red. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.2"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.4",
+  "model": "opus",
+  "description": "Reload no longer lets a question the user just added be dropped (backlog `[6.20, found outside scope: Reload after a refused save, sidecar read at open]`; DECISIONS #075). REPRODUCE FIRST, with a failing test for each sequence before any product change, and quote both failures in the journal. If neither fails, stop without the promise and journal what happened; if only one does, fix that one and say so. CAUSE, READ and not reproduced: `dirty` in apps/desktop/src/workspace/document-sync.ts covers the essay and its companion file together, `reload` clears it although only the essay was settled, and `flush` in `createPaneSync` (DocumentPane.tsx) checks the store's unsaved additions only for a file that could not be read at opening. SEQUENCE 1: open an essay whose companion file is good; another program damages that file; add a question, whose save is refused; another program changes the essay; choose Reload; switch to another essay or close. SEQUENCE 2, with no damaged file: another program changes the essay, so the banner is up; add a question; choose Reload; switch or close. In both the question is only in memory and the switch drops it. AFTER THE FIX: where the companion file can be written, the question is saved before the switch goes on; where the save is refused, the switch, close or rename is held as it is for any refused save, with the message that is there today. Suggested place: `createPaneSync`, asking whether the store holds user content that is not on disk, compared as user content and never by reference or whole JSON (typing and Reload re-attach anchors). When nothing was added, Reload then switch writes neither file: a false alarm would rewrite the essay another program just changed. A marker for what is on disk moves together with the raw baseline, in one owner, and covers an edit made while the write is running (CLAUDE.md, the rules on checked outcomes and on adopted state). Out of scope: a companion file changed on disk to other valid content wins over the one in memory, as today. MICHAEL'S RULE: no test is skipped and no test's time limit is changed; a test that times out is journaled, and the task stops without the promise. Each attempt appends its own `- [6.2.4] ` journal line (lesson [1.29]).",
+  "acceptance": "Tests for both sequences, each with switch, close and rename, for a question, a rewrite and a note as far as each can be added there: red before the fix (quoted) and green after it; each asserts the bytes on disk after the save, after a second save and after opening the essay again, and for the refused save that nothing was dropped and the message shows. One test makes the edit while the write is running. One asserts that Reload then switch with nothing added writes neither file. The tests of tests/sidecar-rescue.test.ts about bytes kept and rename after Reload stay green unedited. One shell spec runs sequence 2 in the real app, on both container legs (external and `ESSAYDOWN_E2E_DRIVER=embedded`), each as one foreground call bounded by `timeout 540`, both summaries quoted. The backlog line gets its closing line. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.3"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.5",
+  "model": "sonnet",
+  "description": "A release is published only if pandoc and typst inside the AppImage and the .deb are the pinned files (DECISIONS #077; Michael: \"A failed check must block publishing.\"). release.yml gets one job, `verify-linux-tools`, that needs `build`, takes `installer-appimage` and `installer-deb` from this run, fetches the pinned pair with scripts/fetch-sidecars.ts and runs scripts/verify-linux-tools.sh on each installer, as release-candidate.yml's launch jobs do; both checks run even when the first fails, and either fails the job. `publish` needs it beside `build` and `verify-dmg`. Neither job has a condition or a pardon that lets a failure pass. release-candidate.yml, the script and what is published do not change. Each attempt appends its own `- [6.2.5] ` journal line (lesson [1.29]).",
+  "acceptance": "tests/ci-workflows.test.ts, in the release.yml section: `publish` does not start when `verify-linux-tools` fails, is cancelled or is skipped, and starts when all three jobs succeed; no step or job of it is excused. A test runs the job's own check commands, read from the workflow, on stand-in installers: they pass with the pinned files, and fail with one byte of either tool changed in either installer. Mutation, reverted and quoted: the job taken out of `publish`'s `needs` turns a test red. actionlint clean. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.4"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.6",
+  "model": "sonnet",
+  "description": "Every release candidate also shows that the .deb installs and starts on Ubuntu 26.04 (DECISIONS #075). In release-candidate.yml `launch-deb` runs on two machines, `ubuntu-22.04` as today and `ubuntu-26.04` by that name (never a -latest name), with `fail-fast: false`, the same steps and the same condition: byte check, install beside the distribution's own pandoc, launch marker, a PDF exported by the installed app. A failure on either fails the run. TRIED by the principal in an Intel/AMD Ubuntu 26.04.1 container: rc1's .deb installs with the package names `launch-deb` uses today, launches and exports a PDF.. If 26.04 needs a package under another name, name it per machine and record why in a comment. INSTALL.md is not changed. Each attempt appends its own `- [6.2.6] ` journal line (lesson [1.29]).",
+  "acceptance": "tests/ci-workflows.test.ts asserts that `launch-deb` runs all its steps on both machines, that neither may fail without failing the run, and that one machine's failure does not stop the other; mutation, reverted and quoted: the 26.04 entry removed turns it red. The artifact names are unchanged. actionlint clean. The journal says that nothing here ran on 26.04, because this container is ARM and another system; its first run on GitHub is the release-candidate run that the 6.3h push also starts, which the principal reads by job name, and its first gated run is 6.3bh. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.5"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.7",
+  "model": "opus",
+  "description": "The six files that package the AppImage are pinned, and the build never fetches its own (DECISIONS #083 answer 3). Michael: \"Check every file's checksum before the build uses it. A mismatch or a missing file stops the build. The build never downloads its own copy.\" A lock file, `scripts/appimage-tools.lock.json`, holds for each file the name the build looks for, the address and the SHA-256, all x86_64. PINS: AppRun-x86_64, https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64, f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f. linuxdeploy-x86_64.AppImage, https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage, e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef. linuxdeploy-plugin-gtk.sh, https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/dda522bce37387f1b853d9095713bfaa924c8423/linuxdeploy-plugin-gtk.sh, 7804c9eef13e59bf2783aad9882ef9db8f3f3f9e8d631874b1d348d550a3693f. linuxdeploy-plugin-gstreamer.sh, https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gstreamer/2a2e67491c32995a3f279ad0ecbe77abd512b42a/linuxdeploy-plugin-gstreamer.sh, c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94. linuxdeploy-plugin-appimage.AppImage (the name on disk), https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage, 992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3. runtime-x86_64, https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64, 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d. `scripts/appimage-tools.ts` (the shape of scripts/fetch-sidecars.ts) downloads the six, checks each, and only when all six match puts them, executable, in the folder the bundler reads (`tauri` under the user's cache folder), replacing whatever is there; it prints the path of the runtime. build-installers.yml runs it right before `pnpm tauri build --bundles appimage` and sets `LDAI_RUNTIME_FILE` for that command only. FACTS, read in tauri-cli 2.11.4's bundler (linuxdeploy.rs): it downloads the first five only when they are missing from that folder, and it overwrites 3 bytes of the linuxdeploy file on every run, so checksums are read before the build and never after. The runtime is fetched by appimagetool unless `LDAI_RUNTIME_FILE` names a file. TRIED by the principal on Intel/AMD at 44e9a6f, with the six files in the folder, `LDAI_RUNTIME_FILE` set and no network at all in the packaging step: it finished, its output held no download line, the AppImage carries the pinned runtime, pandoc and typst are the pinned files, and it launched through FUSE and exported a PDF. A build of rc1 with nothing prepared printed five `Downloading` lines. AFTER THE BUILD the workflow fails if the build's output says that anything was downloaded (the bundler prints ` Downloading <address>`; appimagetool prints its own line for the runtime), so a later bundler that wants a seventh file is caught; keep the build command's own exit code and its `timeout 540`. The script refuses to put files in the bundler's folder on a machine that is not Linux x86_64 (its fetch-and-check part can be called by itself anywhere); a trial build on ARM is not a product and keeps the bundler's own files. The .deb, the .dmg and the .msi do not change. Each attempt appends its own `- [6.2.7] ` journal line (lesson [1.29]).",
+  "acceptance": "Unit tests with a local server: all six right, the folder holds exactly those bytes, executable; for each of the six in turn, one changed byte, a missing file and a failed download each stop the script with the file's name and leave none of the new files in the folder; an old file of the same name is replaced. A test reads the lock file: six files, https addresses, no `continuous` and no `master` in any address, 64-hex sums. A test reads build-installers.yml: the script runs before the AppImage build in the same job, a failure of it stops that build, `LDAI_RUNTIME_FILE` is set on that build and nowhere else; the workflow's own check of the output, run on a sample with each kind of download line, fails, and passes without. The real addresses are fetched once in the container and all six sums match (quoted). The journal says that no Intel/AMD AppImage was built here; the principal builds one at 6.2.10. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.6"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.8",
+  "model": "opus",
+  "description": "The gate of 6.3 measures the fixed app (DECISIONS #083 answer 7; Michael: \"6.3 must build and measure the fixed app and upload every file its gate expects.\"). TODAY measure.yml installs the rc1 installers of the run named in ci-inputs/measure.json and uploads `producer-manifest`; 6.3 expects `build-manifest`. measure.yml calls ./.github/workflows/build-installers.yml in its own run, on the pushed commit, and measures those installers. Its `producer` job becomes `manifest`: it collects the four installers of this run, writes SHA256SUMS.txt, and uploads `build-manifest`, one JSON file naming the pushed commit, the run id, the app's version and each installer's SHA-256. Each measuring job takes the installers of this run only, checks their sums against that file before it installs or runs one, and records the commit in its app.json. macOS: the .dmg is installed, launched and made to export as today, and the three measures run against a debug build of the pushed commit, because a release build has no WebDriver server (#080); the label in app.json says so. The second checkout goes. The Windows and Linux steps, the three measures and the artifacts `one-workflow-results`, `segmenter-results` and `screenshots` stay. ci-inputs/measure.json, and the parts of scripts/measure.ts and tests/measure.test.ts that only served another run's installers, are removed; the checks that still mean something are kept against the new file. The check of artifact names is the next task's. Each attempt appends its own `- [6.2.8] ` journal line (lesson [1.29]).",
+  "acceptance": "Tests read measure.yml: no step names another run (`run-id`) or ci-inputs; the measuring jobs start only after good builds and a good `manifest` job; the sums are checked before the first install; `build-manifest`, `one-workflow-results` and `screenshots` are uploaded by a successful run. Unit tests: the manifest of four stand-in installers names the commit, the run, the version and four sums; a changed byte, a missing and a fifth installer are refused. The Linux measuring steps are run in the container against a `--debug` .deb built here and unpacked with `dpkg-deb -x`, since this container cannot install one, and the journal says that this was ARM. actionlint clean. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.7"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.9",
+  "model": "sonnet",
+  "description": "Every pending gate's artifact names are checked before a push (DECISIONS #083 answer 7; Michael: \"Add a check for those names that runs before the push.\"). The check runs in the test suite, which the runner runs before a commit can be pushed by a gate: for every row of ralph/tasks.json of phases 5 and 6 that has a `ci` object, the named workflow exists, starts on a push to `ci/**`, and a successful run of it uploads every one of `artifactNames`, read with `artifacts()` in tests/ci-workflows.test.ts, which also learns `upload-artifact/merge`. Two producers are excepted by id, each with its generated gate row and the reason: 6.2 and 6.2h (passed; 6.2.8 changed their workflow) and 5.verify and 5.verifyh (pending, wrong the same way, corrected when Phase 5 is planned; backlog). An exception that no longer has a wrong name fails the test, so neither can be forgotten. The runner itself is not changed. Each attempt appends its own `- [6.2.9] ` journal line (lesson [1.29]).",
+  "acceptance": "The check passes on this tree and, each reverted and quoted in the journal: a wrong name in 6.3's row turns it red, the upload of `build-manifest` renamed in measure.yml turns it red, 5.verify corrected while still excepted turns it red, a workflow that does not start on `ci/**` turns it red. Its failure names the row and the missing artifact. `git diff` touches tests, the journal and lessons only. `scripts/check` green; no new dependency.",
+  "dependencies": [
+   "6.2r",
+   "6.2.8"
+  ],
+  "phase": "6",
+  "execution": "loop",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.2.10",
+  "model": "opus",
+  "execution": "interactive-principal",
+  "description": "Stop before 6.3 (DECISIONS #083; Michael: \"Don't give me the 6.3h command until the Windows proof and my Mac drop test have both passed. If either fails, stop and tell me.\"). The runner is stopped here, so the heavy work on the Mac belongs here. The principal: (1) THE WINDOWS PROOF of 6.2.1, as #082 says: one temporary branch, its name not beginning with `ci/`, runs the Windows test on GitHub Windows once on the old code and once on the new; Michael sees the workflow first and pushes it. It must fail on the old code, at the folder and not for another reason, and pass on the new. The principal prepares it as soon as 6.2.1 is integrated, not here (DECISIONS #084); the runner may continue meanwhile, and if the proof fails the principal stops the runner after its current task and tells Michael. (2) THE MAC DROP TEST of 6.2.2: a Mac app built from the integrated commit in a scratch copy, with a throwaway essay folder; Michael drops real files on it. (3) THE APPIMAGE of 6.2.7: a full Intel/AMD AppImage built from the integrated commit with the pinned files, pandoc and typst compared byte for byte with the pinned ones, launched, a PDF exported. (4) THE LINUX DROP TEST: Michael gets that same AppImage with its checksum and drops a real image and a PDF on it on the Omarchy machine. If that machine is not available, Linux is recorded as untested and Michael is asked before anything goes on. A failure of any of the four stops the work and Michael is told before any task is added; for the AppImage they get options, including shipping only the .deb. Docs and graph only: docs/**, ralph/tasks.json, ralph/EXPECTED_COUNT.",
+  "acceptance": "DECISIONS records, each with the commit it was made from: the proof's run id and the result of each half; Michael's drop test in their own words; the AppImage's checksum, the byte comparison, the launch and the PDF, named as Intel/AMD; Michael's Linux drop test in their own words. (1), (2) and (3) passed; (4) passed, or Linux is recorded as untested with Michael's word to go on. The entry says whether the proof closes the open failure in CI run 51989964605. `node ralph/validate-tasks.mjs` passes.",
+  "dependencies": [
+   "6.2r",
+   "6.2.9"
+  ],
+  "phase": "6",
+  "targetBranch": "phase/6"
+ },
+ {
+  "id": "6.3",
+  "model": "sonnet",
+  "description": "Final cross-platform verification: layout parity assertions added to one-workflow (heading count, editor column width, no horizontal overflow); generate candidate per-OS baseline PNGs of essay-fixture from the post-fix build (via the CI gate: measure.yml, corrected by 6.2.8, builds the installers from the pushed commit in the same run and measures those; on macOS the captures are from a debug build of that commit, because a release build has no WebDriver server, DECISIONS #080, and each capture's app.json says so) into e2e/shell/baselines/candidate/.",
+  "acceptance": "Parity assertions pass in the container; Linux candidate baseline generated locally.",
+  "dependencies": [
+   "6.2.1",
+   "6.2.2",
+   "6.2.3",
+   "6.2.4",
+   "6.2.5",
+   "6.2.6",
+   "6.2.7",
+   "6.2.8",
+   "6.2.9",
+   "6.2.10"
   ],
   "needsCI": true,
   "ci": {
@@ -7773,7 +7911,7 @@
    ],
    "cleanupRef": true
   },
-  "ciAcceptance": "measure.yml ran on all three runners at the integrated 6.3 SHA; parity assertions green on all three; candidate baselines for macOS and Windows fetched to /logs/ci/6.3/accepted/.",
+  "ciAcceptance": "measure.yml ran on all three runners at the integrated 6.3 SHA, on installers built from that SHA in the same run (`build-manifest` names both; on macOS the .dmg is installed, launched and exports, and the measures are of a debug build of that SHA); parity assertions green on all three; candidate baselines for macOS and Windows fetched to /logs/ci/6.3h/accepted/.",
   "phase": "6",
   "execution": "loop",
   "targetBranch": "phase/6"
@@ -7805,7 +7943,7 @@
   "phase": "6",
   "targetBranch": "phase/6",
   "description": "CI gate for 6.3: scripts/gate.sh 6.3h pushes integrated_sha of 6.3 to ci/6.3/a{n}, writes run.json, waits for measure.yml, fetches [\"one-workflow-results\",\"screenshots\",\"build-manifest\"] into /logs/ci/6.3/a<n>/, asserts ciAcceptance, writes accepted.json on ACCEPT (RUNNER-SPEC §2, §3).",
-  "acceptance": "measure.yml ran on all three runners at the integrated 6.3 SHA; parity assertions green on all three; candidate baselines for macOS and Windows fetched to /logs/ci/6.3/accepted/.",
+  "acceptance": "measure.yml ran on all three runners at the integrated 6.3 SHA, on installers built from that SHA in the same run (`build-manifest` names both; on macOS the .dmg is installed, launched and exports, and the measures are of a debug build of that SHA); parity assertions green on all three; candidate baselines for macOS and Windows fetched to /logs/ci/6.3h/accepted/.",
   "dependencies": [
    "6.3"
   ]
@@ -7814,7 +7952,7 @@
   "id": "6.3v",
   "model": "opus",
   "execution": "human",
-  "description": "HUMAN GATE (approval; outcomes ACCEPT/REJECT): Michael views the three candidate baselines from /logs/ci/6.3/accepted/ and accepts or rejects each via `scripts/gate.sh 6.3v`.",
+  "description": "HUMAN GATE (approval; outcomes ACCEPT/REJECT): Michael views the three candidate baselines from /logs/ci/6.3h/accepted/ and accepts or rejects each via `scripts/gate.sh 6.3v`. BEFORE THAT (DECISIONS #084): the principal gives Michael the .msi, with its SHA-256, from the release-candidate run that the 6.3h push started, and tells them how to remove an older Essay Down first, because the version number is the same as rc1's; Michael drops a real image and a PDF on it on their son's Windows machine. If a drop fails, the principal stops and tells Michael before planning a fix. If the machine is not available, Windows is recorded as untested and Michael is asked before going on. The principal gives no 6.3v command before that result.",
   "acceptance": "scripts/gate.sh 6.3v wrote .evidence/human/6.3v/a<n>.md (accepted.json on ACCEPT) with ACCEPT or REJECT per OS and an overall outcome (ACCEPT only if all three accepted); on REJECT the runner records a plan-gate request (RUNNER-SPEC §2) and 6.3a stays blocked until an attempt with outcome ACCEPT exists.",
   "dependencies": [
    "6.3h"
@@ -7861,7 +7999,7 @@
    ],
    "cleanupRef": true
   },
-  "ciAcceptance": "release-candidate.yml ran at the integrated 6.3b SHA on ref ci/6.3b/a<n> and produced 4 installers + SHA256SUMS.txt (version 0.1.0-rc2) as artifacts under /logs/ci/6.3b/accepted/; the run SHA equals the integrated 6.3b SHA. No tag is created.",
+  "ciAcceptance": "release-candidate.yml ran at the integrated 6.3b SHA on ref ci/6.3b/a<n> and produced 4 installers + SHA256SUMS.txt (version 0.1.0-rc2) as artifacts under /logs/ci/6.3bh/accepted/; the run SHA equals the integrated 6.3b SHA. No tag is created.",
   "phase": "6",
   "execution": "loop",
   "targetBranch": "phase/6"
@@ -7892,7 +8030,7 @@
   "phase": "6",
   "targetBranch": "phase/6",
   "description": "CI gate for 6.3b: scripts/gate.sh 6.3bh pushes integrated_sha of 6.3b to ci/6.3b/a{n}, writes run.json, waits for release-candidate.yml, fetches [\"installers\",\"SHA256SUMS.txt\"] into /logs/ci/6.3b/a<n>/, asserts ciAcceptance, writes accepted.json on ACCEPT (RUNNER-SPEC §2, §3).",
-  "acceptance": "release-candidate.yml ran at the integrated 6.3b SHA on ref ci/6.3b/a<n> and produced 4 installers + SHA256SUMS.txt (version 0.1.0-rc2) as artifacts under /logs/ci/6.3b/accepted/; the run SHA equals the integrated 6.3b SHA. No tag is created.",
+  "acceptance": "release-candidate.yml ran at the integrated 6.3b SHA on ref ci/6.3b/a<n> and produced 4 installers + SHA256SUMS.txt (version 0.1.0-rc2) as artifacts under /logs/ci/6.3bh/accepted/; the run SHA equals the integrated 6.3b SHA. No tag is created.",
   "dependencies": [
    "6.3b"
   ]
@@ -7901,7 +8039,7 @@
   "id": "6.4",
   "model": "opus",
   "execution": "human",
-  "description": "HUMAN GATE: Michael installs the rc2 build from the artifacts under /logs/ci/6.3b/accepted/ on the MacBook Pro, the Mini, the Omarchy machine, and his son's Windows machine and runs the one workflow by hand on each.",
+  "description": "HUMAN GATE: Michael installs the rc2 build from the artifacts under /logs/ci/6.3bh/accepted/ on the MacBook Pro, the Mini, the Omarchy machine, and his son's Windows machine and runs the one workflow by hand on each, and drops one real image file from the desktop on the essay on each.",
   "acceptance": "scripts/gate.sh 6.4 wrote .evidence/human/6.4/a<n>.md (accepted.json on ACCEPT) and it validates (the next reconciliation copies it into DECISIONS.md).",
   "dependencies": [
    "6.3bh"
@@ -7915,7 +8053,7 @@
  {
   "id": "6.verify",
   "model": "sonnet",
-  "description": "Phase 6 verification: freeze dependencies (no lockfile change), run the full suite in the container, (release-candidate.yml already exists from 6.1) so the CI gate is the final-package gate: installers built from the exact product tree that will be tagged (the tagged commit adds only the review documents; docs/PUBLISH.md's manual check compares the packages rebuilt from the tagged commit against the digests in this gate's accepted.json). The journal lists every line of docs/V1.1-BACKLOG.md whose hard stop is `6.verify` (the `[phase-6-boundary, every open line gets a deadline …]` line extends it to every open line), each as discharged, with the closing line or task, or still open; it fixes none, and the 6.5 reconciliation takes the open ones to Michael (DECISIONS #072).",
+  "description": "Phase 6 verification: freeze dependencies (no lockfile change), run the full suite in the container, (release-candidate.yml already exists from 6.1) so the CI gate is the final-package gate: installers built from the exact product tree that will be tagged (the tagged commit adds only the review documents; docs/PUBLISH.md's manual check compares the packages rebuilt from the tagged commit against the digests in this gate's accepted.json). The journal lists every line of docs/V1.1-BACKLOG.md whose hard stop is `6.verify` (the `[phase-6-boundary, every open line gets a deadline …]` line extends it to every open line), each as discharged, with the closing line or task, or still open; it fixes none, and the 6.5 reconciliation takes the open ones to Michael (DECISIONS #072). AFTER THE GATE, the principal's part and not this task's agent's (DECISIONS #083 answer 4): the same push starts ci.yml and measure.yml; the principal reads every job of every workflow at that commit by name, writes the list with each run id to /logs/principal/6.verify/ci-jobs.md, and shows it to Michael; the runner is not started for the reviews until they say so.",
   "acceptance": "pnpm lint, pnpm test, cargo test green in the container; `git diff --stat` against the previous task shows no dependency-manifest or lockfile change.",
   "dependencies": [
    "6.6"
@@ -7927,14 +8065,12 @@
    "workflow": "release-candidate.yml",
    "trigger": "push",
    "artifactNames": [
-    "test-logs",
-    "e2e-shell",
     "installers",
     "SHA256SUMS.txt"
    ],
    "cleanupRef": true
   },
-  "ciAcceptance": "Full suite + one-workflow steps 1–7 green on all three runners at the integrated 6.verify SHA (= implementation_sha); release-candidate.yml built the 4 installers + SHA256SUMS.txt at that SHA with version 0.1.0 (the final-package gate; artifacts under /logs/ci/6.verify/accepted/; the tagged commit will differ from this SHA only by review documents).",
+  "ciAcceptance": "release-candidate.yml built the 4 installers + SHA256SUMS.txt at that SHA with version 0.1.0 (the final-package gate; artifacts under /logs/ci/6.verifyh/accepted/; the tagged commit will differ from this SHA only by review documents).",
   "phase": "6",
   "execution": "loop",
   "targetBranch": "phase/6"
@@ -7957,8 +8093,6 @@
    "workflow": "release-candidate.yml",
    "trigger": "push",
    "artifactNames": [
-    "test-logs",
-    "e2e-shell",
     "installers",
     "SHA256SUMS.txt"
    ],
@@ -7966,8 +8100,8 @@
   },
   "phase": "6",
   "targetBranch": "phase/6",
-  "description": "CI gate for 6.verify: scripts/gate.sh 6.verifyh pushes integrated_sha of 6.verify to ci/6.verify/a{n}, writes run.json, waits for release-candidate.yml, fetches [\"test-logs\",\"e2e-shell\",\"installers\",\"SHA256SUMS.txt\"] into /logs/ci/6.verify/a<n>/, asserts ciAcceptance, writes accepted.json on ACCEPT (RUNNER-SPEC §2, §3).",
-  "acceptance": "Full suite + one-workflow steps 1–7 green on all three runners at the integrated 6.verify SHA (= implementation_sha); release-candidate.yml built the 4 installers + SHA256SUMS.txt at that SHA with version 0.1.0 (the final-package gate; artifacts under /logs/ci/6.verify/accepted/; the tagged commit will differ from this SHA only by review documents).",
+  "description": "CI gate for 6.verify: scripts/gate.sh 6.verifyh pushes integrated_sha of 6.verify to ci/6.verify/a{n}, writes run.json, waits for release-candidate.yml, fetches [\"installers\",\"SHA256SUMS.txt\"] into /logs/ci/6.verify/a<n>/, asserts ciAcceptance, writes accepted.json on ACCEPT (RUNNER-SPEC §2, §3).",
+  "acceptance": "release-candidate.yml built the 4 installers + SHA256SUMS.txt at that SHA with version 0.1.0 (the final-package gate; artifacts under /logs/ci/6.verifyh/accepted/; the tagged commit will differ from this SHA only by review documents).",
   "dependencies": [
    "6.verify"
   ]
@@ -7977,7 +8111,7 @@
   "model": "claude-opus",
   "execution": "reviewer",
   "reviewer": "claude",
-  "description": "Review attempt r0, claude reviewer, for review set 6.5 (phase 6). Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md.",
+  "description": "Review attempt r0, claude reviewer, for review set 6.5 (phase 6). Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md.",
   "acceptance": "/logs/reviews/6/r0/claude/report.md and status.json exist and pass the docs/reviews/TEMPLATE.md check (canonical review-set acceptance, PRD §8 conventions).",
   "dependencies": [
    "6.verifyh"
@@ -7986,14 +8120,14 @@
   "targetBranch": "phase/6",
   "reviewSet": "6.5",
   "reviewAttempt": "r0",
-  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
+  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
  },
  {
   "id": "6.5.r0b",
   "model": "sol",
   "execution": "reviewer",
   "reviewer": "sol",
-  "description": "Review attempt r0, sol reviewer, for review set 6.5 (phase 6). Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md.",
+  "description": "Review attempt r0, sol reviewer, for review set 6.5 (phase 6). Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md.",
   "acceptance": "/logs/reviews/6/r0/sol/report.md and status.json exist and pass the docs/reviews/TEMPLATE.md check (canonical review-set acceptance, PRD §8 conventions).",
   "dependencies": [
    "6.verifyh"
@@ -8002,14 +8136,14 @@
   "targetBranch": "phase/6",
   "reviewSet": "6.5",
   "reviewAttempt": "r0",
-  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
+  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
  },
  {
   "id": "6.5.r0c",
   "model": "grok",
   "execution": "reviewer",
   "reviewer": "grok",
-  "description": "Review attempt r0, grok reviewer, for review set 6.5 (phase 6). Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md.",
+  "description": "Review attempt r0, grok reviewer, for review set 6.5 (phase 6). Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md.",
   "acceptance": "/logs/reviews/6/r0/grok/report.md and status.json exist and pass the docs/reviews/TEMPLATE.md check (canonical review-set acceptance, PRD §8 conventions).",
   "dependencies": [
    "6.verifyh"
@@ -8018,7 +8152,7 @@
   "targetBranch": "phase/6",
   "reviewSet": "6.5",
   "reviewAttempt": "r0",
-  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
+  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
  },
  {
   "id": "6.5.r0d",
@@ -8035,7 +8169,7 @@
   "targetBranch": "phase/6",
   "reviewSet": "6.5",
   "reviewAttempt": "r0",
-  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3b/accepted/ and the final-package installers from /logs/ci/6.verify/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
+  "reviewSetDescription": "Review set for Phase 6 (whole-release review at the implementation SHA: the result of every CI job at that SHA, by name, with the run ids, in /logs/principal/6.verify/ci-jobs.md, diff from the Phase 6 base SHA, rc2 installers from /logs/ci/6.3bh/accepted/ and the final-package installers from /logs/ci/6.verifyh/accepted/, INSTALL.md, PLATFORM-NOTES.md, RELEASE-NOTES, Michael's #005 notes). Blockers from Michael's manual runs or any reviewer require fix tasks and a replacement review set; only nits and explicitly approved non-blocking findings enter docs/V1.1-BACKLOG.md."
  },
  {
   "id": "6.6",

@@ -1746,3 +1746,176 @@ verdict: PASS
 - **Fable:** 6.28 as it was; 6.29 with changes, all taken except the one Michael's answer replaced. Fable's notes on 6.28: when GitHub has no free Mac, `launch-macos` now waits for one too and then fails at its download, so such a run may end later, with the same result.
 - **Other tests that look only once for a leftover process:** `a_probe_that_never_ends_…` only, and it stays: the app waits for that pandoc itself.
 - **Reversal.** Before 6.28 starts: `git revert` of this commit, then `ralph/ralph.sh sync-state`. After it has started: a new planning commit.
+
+## #079-gate-6.1.g2h-two-transient-reruns (2026-12-26, principal; RUNNER-SPEC §2, the #023 and #029 procedure; no planning commit, no graph change)
+
+- **What happened.** Gate `6.1.g2h` at `7158f29` needed three attempts. Every job of both workflows was read by its own conclusion each time (#074).
+  1. **a1** (release-candidate.yml run 51899830579, ci.yml run 51899830516): two of six Mac jobs got a machine. `build (macos)`, `macos-debug-dmg`, `e2e-shell (macos)` and `tauri-build (macos)` were cancelled after 15 minutes. `launch-macos` and `collect` then failed, only because there was no .dmg.
+  2. **a2** (run 51906590975 and its ci.yml run): five of six Mac jobs got a machine and passed. `launch-macos` was cancelled after 15 minutes. The other 17 of 18 jobs passed.
+  3. **a3** (run 51912231454 and its ci.yml run): all 18 jobs passed. `ACCEPT` at `07:28:30Z`.
+- **Transient, not code-caused.** Each cancelled job had no runner and no steps, and GitHub's annotation reads "The job was not acquired by Runner of type hosted even after multiple attempts", with a notice about macOS arm64 capacity. Michael was told each time, and ran both reruns.
+- **What a3 shows at `7158f29`.** GitHub built and launched the universal .dmg and exported a correct PDF. The AppImage and the .deb on Intel/AMD hold the pinned pandoc and typst, launch and export. The Windows installer launches and exports. The Mac e2e suite passes on GitHub. #076's typst repair holds on a real Intel/AMD machine, so the choice of shipping only the .deb does not arise.
+- **Also checked:** a2's .dmg (sha256 `c3132ed4…`), launched from a scratch copy on Michael's Mac as an Apple app, exported a correct PDF. It was not the gate's evidence.
+- **Not tested:** a real Intel Mac.
+- **Doctor** is clean after a3, so #029's manual `abandon` was not needed.
+- **Reversal.** The reruns: none, a3 is an accepted attempt with remote side effects (§2). This entry: `git revert` of its commit.
+
+## #080-6.2-how-rc1-is-measured (2026-12-26, principal, with Michael's answers; no planning commit, no graph change, the row of 6.2 is not edited)
+
+- **Why.** `STUCK 6.2` after three attempts. Attempt 1 built `measure.yml` and its harness with the suite green, and withheld completion on two sentences of the row that cannot be met as written; attempts 2 and 3 found no recorded decision and stopped. This entry is that decision.
+  1. The rc1 Linux installers are Intel/AMD only and the runner's container is ARM, so the installed app cannot start there.
+  2. A release build holds no WebDriver server (PRD §4: debug and test builds only) and WKWebView has no external driver, so the installed Mac app can be launched and can export, but not driven.
+- **Mac (Michael: approved).** The three measurements run on a debug build of `7158f29`, labelled as a debug build in the results and in `docs/PLATFORM-NOTES.md` (6.2m writes that file). The real .dmg must still install, launch and export a PDF in the same run. Michael runs the installed rc2 app by hand at 6.4.
+- **Windows, one added check (Michael's instruction, so it is in 6.2's scope).** After the .msi is installed, `measure.yml` launches the app and exports a PDF, before the WebView2 registry setting is added, reusing the steps of `launch-windows` in `release-candidate.yml`. It tells a broken app apart from a test tool that cannot connect. Principal's addition: the check ends with no `desktop.exe` and none of its `msedgewebview2.exe` processes left, because a WebView2 process that outlives the check was started without the setting, and could make the connection fail by itself.
+- **Windows fallback (Michael: approved for one repair)**, only if all of these are true in the same run: the installed app launched and exported its PDF; none of the three measurements could create a test session; the logs show the connection itself failed. In any other case, including one measurement connecting and another not, the principal stops and tells Michael. The repair:
+  - a debug build of `7158f29`, labelled the same way, with the embedded driver;
+  - the WebView2 registry setting is removed: it matches `desktop.exe`, which is also the debug build's name;
+  - the installed app's launch and PDF checks stay;
+  - the failed run's logs are kept; Michael is told what happened, gets the new gate command and runs it;
+  - if the repaired gate fails for any reason that is not temporary, the principal stops and tells Michael.
+- **Linux (Michael: approved).** The principal's run of the real rc1 .deb counts as 6.2's local Linux run: installed with apt in an amd64 Ubuntu 24.04 container on Michael's Mac, scripts at `742c669`, one-workflow 7 of 7, sentence cases 30 of 30, 20 screenshots. The three measures ran in three separate fresh containers at the same time; `measure.yml` runs them one after another on one machine. Evidence: `/logs/principal/6.2/linux-x64-rc1/`, sums in `/logs/principal/6.2/SHA256SUMS.txt`. If the retry changes the measurement scripts or tests, the principal runs it again. GitHub must still measure the .deb on its own Intel/AMD machine.
+- **How the row reads for 6.2.** "The Linux leg runs in the container against the accepted rc1 artifacts" is met by that run. "Runs one-workflow against the installed app" holds for the .deb and the .msi, and for the Mac as written above. The AppImage's hash is checked in `measure.yml`; it is not installed or driven there. Gate `6.1.g2h` launched it and exported from it.
+- **After the gate (Michael).** Every job of every workflow at that commit is read, and any failure reported before going on. No free Mac is temporary: tell Michael, give the rerun command, change no code. No app changes, no skipped tests, no raised time limits.
+- **Fable** checked the retry plan (its STUCK trigger, written brief): sound, no planning commit needed, no proven defect in `measure.yml`; its three wording changes are in this entry and in the lesson. The Windows check was added by Michael after that.
+- **Reversal.** `git revert` of this entry's commit. `ralph/ralph.sh retry 6.2`, which follows it, has no inverse command.
+
+## #081-gate-6.2h-accepted-and-the-windows-close-test (2026-12-27, principal, with Michael's approval of a measurement branch; no planning commit, no graph change, no task row edited)
+
+- **Gate.** `6.2h` a1 is accepted at `0d488cd`, Measure run 51989965062, all 5 jobs passed on the first try. one-workflow is 7 of 7 and the sentence cases 30 of 30 on each system: the installed rc1 .deb on Ubuntu 24.04 Intel/AMD, the installed rc1 .msi on Windows 2025, and on macOS 26 a debug build of `7158f29`, labelled as one. The real .dmg and .msi installed, launched and exported a PDF in the same run.
+- **#080's Windows fallback was not used.** The test tool connected to the installed app.
+- **The reruns at `0d488cd`** (a transient failure, RUNNER-SPEC §2; the gate itself did not need them). On try 1 the Mac jobs `build (macos)` (release-candidate.yml run 51989964618), `e2e-shell (macos-26)` and `macos-debug-dmg` (ci.yml run 51989964605) never got a machine: no steps, and GitHub's annotation "The job was not acquired by Runner of type hosted even after multiple attempts". `launch-macos` and `collect` failed only because there was no .dmg. Michael started try 2 of both. As read at 2026-12-27 06:16Z:
+  1. Release candidate: `build (macos)` again got no machine, so `collect` failed again (`missing: .dmg`) and `launch-macos` can only fail. The Windows and Linux builds and their launch jobs passed. It needs another rerun.
+  2. CI: `e2e-shell (macos-26)` got a Mac and was running. `macos-debug-dmg` was not in the rerun and needs its own, by job id, never with `--failed`, which would also rerun the Windows test below.
+- **A real failure, not a transient one.** `e2e-shell (windows-2025)` failed in ci.yml at `0d488cd`: in `export-close.spec.ts` the working folder `essaydown-pdf-work-…` was still in the temp folder 5 s after the app was seen to close. The other 20 spec files passed. 6.2 changed no app code, and the same test passed in the three ci.yml runs at `7158f29` and the one at `06c493b`: 1 failure in 5 runs.
+- **The job carries `continue-on-error` on Windows,** so this failure does not turn the run red by itself. It is found only by reading each job (#074).
+- **The cause is not known.** Read in `export_process.rs`, not measured: on Windows `end_tree` waits for pandoc and not for typst, and `remove` tries 20 times, 50 ms apart, then gives up without a report. Whether typst, a scanner or a slow close held the folder, and whether it went later, the log cannot say: the diagnosis step's `findstr` failed ("Cannot open desktop.exe msedgewebview2.exe") and it does not look for pandoc or typst.
+- **Effect on a user, as far as read.** A folder that may hold a copy of the essay's text can stay in the Windows temp folder until a later PDF export removes it. The test stopped before its own checks of the essay and the earlier PDF, so this run says nothing about either.
+- **Michael's approval, 2026-12-27, verbatim.** "I approve the temporary Windows measurement branch. My conditions come as the first message to the new session, so it must not start before then." And: "Don't start the branch or 6.2m in this session."
+- **What was approved.** A temporary branch that only repeats this test on a GitHub Windows machine and records whether the app, pandoc or typst still runs and when the folder goes. Michael pushes it. It never joins `phase/6`, its name does not begin with `ci/`, and it changes no app code, test or time limit. Michael then chooses between an app fix and a test fix. 6.2m stays on hold until Michael releases it.
+- **Michael's conditions, 2026-12-27.** Goal: why the folder was still there 5 s after the app closed; it may be an app bug, and rc1 has the same code. 20 fresh Windows machines, `fail-fast` off; on each, autosave, close and export-close in the suite's order, then export-close 5 times. The app is built as in the failing ci.yml job. Read-only permissions, no secrets. A script outside the test records process starts and ends with parent ids, who ended the app, the folder's contents and end; after a failure nothing else runs for 60 s, then one try to delete the folder, with the exact Windows error. Records are uploaded when a run fails too.
+- **After it (Michael).** Report failures out of 20 first runs and out of 100 repeats separately, and for each what the evidence shows: typst still running, a file still held, the app slow to close, or unknown. If typst stays running or the folder is never removed, that is an app bug; nothing is fixed and no limit raised before Michael decides. No failure means "not reproduced", not "fixed". No second measurement without asking. Any fix is its own task and lands before rc2 is built. 6.2m waits for this one result, not for a fix.
+- **The branch** is `probe/windows-export-close` at `1b0e153`: `.github/workflows/probe-windows-export-close.yml` and `scripts/probe-export-close.ps1`, nothing else. Differences from the failing job: no caches (it found none), and Java, poppler, unzip, epubcheck and html-validate are not installed, because only other specs use them. A first job checks the recorder on one machine before the 20 start; here it was only tried on Linux with stand-ins for the Windows calls.
+- **Reversal.** This entry: `git revert` of its commit. The gate: none, it is an accepted attempt with remote side effects (§2).
+
+## #082-the-windows-close-bug-measured-and-its-fix-approved (2026-12-27, principal, with Michael's decisions the same day; no planning commit, no graph change; the task row is written at 6.2r)
+
+- **Result.** Run 52070795496 of `probe/windows-export-close` at `1b0e153`: `export-close.spec.ts` failed in **1 of 20 first runs** and in **0 of 100 repeats**. The recorder check passed on real Windows, all 20 machines gave complete records with no recorder error, and `autosave` and `close` passed on all 20.
+- **The failure (machine 19, first run),** in ms from the app's own `taskkill` start: pandoc ended at 969 and `taskkill` at 971; the app deleted every file in the folder at 981, but not the folder; typst ended at 2000, exit code 1; the app closed by itself at 2013, exit code 0. The test failed at 4910. The folder was still there, empty and held by nobody, until the recorder deleted it at 66925, on its one try and without a Windows error.
+- **Cause.** On Windows `end_tree` waits for pandoc and not for typst, and `remove` then tries for about 1 s. typst outlived pandoc by 1031 ms. This is an app bug, by Michael's rule, and rc1 has the same code.
+- **Not seen directly.** That typst was what blocked the delete: the recorder does not look inside the folder while the app lives. In all 119 passing runs the folder went only after typst had ended. Why typst took so long to end is not known; `taskkill` was slow there too (971 ms against a median of 118 in the repeats).
+- **Near miss.** Machine 04, first run: typst outlived pandoc by 597 ms and the test passed. The next largest gap was 188 ms.
+- **Effect on a user.** Here an empty folder stayed, with no essay text. This narrows #081's "may hold a copy of the essay's text", which was a reading and not a measurement.
+- **The original failure in ci.yml at `0d488cd`** (run 51989964605) has the same symptom, but its cause is not proven. It stays open until the fix is proven.
+- **Records.** `.evidence/principal/6.2/probe-52070795496/` (ignored by git): 21 folders, `SHA256SUMS.txt`, `analysis.txt`, and `scripts/` with the recorder, the workflow and the analysis. Michael deleted the remote branch. The local branch and the recorder stay until the fix is proven.
+- **6.2m is released** (Michael), for the next session. It does not fix this bug.
+- **The app fix is approved as its own task** (Michael), added at 6.2r. It must land before rc2.
+  - Goal: on Windows, closing the app during a PDF export removes the working folder even when typst takes a few seconds to end.
+  - Fix: on Windows, keep trying to delete the export's own folder for up to 10 s, and stop as soon as it is gone.
+  - Clearing old folders at the start of an export (`remove_stale`) keeps its present 1 s, so exports do not start slowly.
+  - No new dependency. Mac and Linux behaviour does not change. `export-close.spec.ts` and its 5 s limit stay as they are.
+- **Read in the code for that fix, as Michael asked.** Nothing found speaks against it on closing. One side effect goes to Michael before the row is written: the same delete runs at the end of every PDF export, and the export's result is returned only after it. If another program holds the folder after a finished or failed export, the message could come up to 10 s later, against about 1 s now.
+- **Proof of the fix** (Michael).
+  - A Windows test in which a separate program, not started by pandoc, stays in the working folder for 2 to 3 s after the export is ended. `taskkill /T` would end anything pandoc started.
+  - It runs on GitHub Windows from one temporary branch, once on the old code and once on the new. It must fail on the old and pass on the new. Michael sees the workflow first and pushes it.
+  - `export-close.spec.ts` passing is not proof: it fails only about 1 time in 20 on a fresh machine.
+  - Windows failures do not turn ci.yml red, so those jobs are read by name.
+- **Reversal.** `git revert` of this entry's commit.
+
+## #083-the-6.2r-answers (2026-12-27, principal, with Michael's answers at `REPLAN 6.2r`; no planning commit, no graph change; the next session writes the task rows)
+
+- **State.** 6.2m passed on attempt 1 and is integrated at `44e9a6f`. The two transient Mac reruns at `0d488cd` (#081) ended on try 3: Release candidate run 51989964618, all 8 jobs passed; CI run 51989964605, every job passed except `e2e-shell (windows-2025)`, which stays failed and open until the Windows fix is proven.
+- **Michael's answers, verbatim** (the principal session, 2026-12-27). They answer the principal's five questions, plus three points of Michael's own.
+
+> Yes to all five, with the changes below. Record them in DECISIONS, then rotate: you are at about 155k tokens. The new session writes the 6.2r tasks.
+>
+> 1. WINDOWS FIX: agreed. On Windows only, and only when the app closes, keep trying for up to 10 seconds. Everything else keeps the 1-second limit. This replaces my earlier wording.
+>
+> 2. REPLACE DIALOG: approved with one change. The first paragraph ends: "To use the file instead, choose Cancel, remove the ones you added, then open the essay again." The two existing versions of the dialog stay word for word.
+>
+> 3. APPIMAGE TOOLS: pin all six files.
+> - Check every file's checksum before the build uses it. A mismatch or a missing file stops the build. The build never downloads its own copy.
+> - Use a numbered release or an exact commit where one exists, never "continuous" or "master". For a file that has neither, a fixed address plus the checksum is enough.
+> - Keep a copy of all six on this Mac in case one disappears. Tell me which versions differ from the ones that built rc1.
+> - Before the push, build the full Intel/AMD AppImage here, check that pandoc and typst are byte-identical to the pinned files, launch it and export a PDF.
+>
+> 4. 6.VERIFY GATE: agreed. The gate checks the installers and checksums.
+> - Correct the task's expected files and acceptance text to match.
+> - After the gate, read every CI job at that commit by name and show me the list. The reviews don't start until I say so.
+> - Save the list and the CI run id where the reviewers can read them.
+>
+> 5. IMAGE DROP: fix before rc2, as its own task.
+> - Only an image dropped on the essay in the normal view is used. Any other dropped file does nothing, anywhere in the window, including source view and text boxes. Turning off Tauri's drop handling removes what blocks those files today, so add a guard.
+> - Pasting, dragging text and the app's own drags still work.
+> - Test an image, a PDF and a text file on the essay, in source view and outside both. Unsaved text must survive every case.
+> - A simulated drop skips Tauri's handler and can pass without the fix. Test the setting too, and don't call the bug fixed until a real file has been dropped.
+> - When the task passes, build a Mac app from it in a scratch copy, with a throwaway essay folder, and tell me how to open it. I'll drop real files on it.
+>
+> 6. FONTS AND BACKUP SPLITTER: leave for 0.1.0, on the backlog with a trigger.
+>
+> 7. THE 6.3 GATE: correct this before 6.3 starts. Its row expects "build-manifest", but measure.yml makes "producer-manifest" and installs rc1. 6.3 must build and measure the fixed app and upload every file its gate expects. Add a check for those names that runs before the push.
+>
+> ORDER
+> - Don't give me the 6.3h command until the Windows proof and my Mac drop test have both passed. If either fails, stop and tell me.
+> - Have Fable check the plan, then show me the finished task list before the runner starts.
+
+- **The Windows fix (1)** replaces #082's "for up to 10 s" for every deletion of the export's own folder. Why it is enough: the measured failure was on closing; the app has no way to cancel a running export (`ExportDialog.tsx` disables Cancel while one runs), so closing is the only route that ends one early. After a normal export, a folder still held stays until the next PDF export clears it, as today.
+- **The third dialog text (2), as approved.** It is for the case where the file could not be read at opening, can be read now, and the user has added something (`bothKeptNotice` in `sidecar-sync.ts`).
+  - Title: "Replace the file that can now be read?"
+  - First paragraph: "`<file>` could not be read when the essay was opened, and can be read now. Essay Down cannot save the questions, rewrites and notes you added since then until it is replaced. To use the file instead, choose Cancel, remove the ones you added, then open the essay again."
+  - Second: "What is lost from the app: Earlier questions, rewrites, saved variants and unplaced notes are only in that file, and will no longer show in the app."
+  - The "What is kept" and copy paragraphs and both buttons are the ones the dialog has for `held: false`.
+- **The six AppImage files (3),** read by the principal in tauri-cli 2.11.4's `linuxdeploy.rs`, appimagetool and GitHub's release lists on 2026-12-27. Nothing was built or tried.
+
+| File | Where the build takes it from now | Fixed version available |
+|---|---|---|
+| `AppRun-x86_64` | tauri-apps/binary-releases, tag `apprun-old` | the same fixed address, plus the checksum |
+| `linuxdeploy-x86_64.AppImage` | tauri-apps/binary-releases, tag `linuxdeploy`, last changed 2024-07-29 | the same fixed address, plus the checksum |
+| `linuxdeploy-plugin-gtk.sh` | tauri-apps/linuxdeploy-plugin-gtk, `master` | the commit; the newest is `dda522bce373`, 2026-09-20 |
+| `linuxdeploy-plugin-gstreamer.sh` | tauri-apps/linuxdeploy-plugin-gstreamer, `master` | the commit; the newest is `2a2e67491c32`, 2024-03-01 |
+| `linuxdeploy-plugin-appimage.AppImage` | linuxdeploy/linuxdeploy-plugin-appimage, `continuous`, last changed 2026-12-01, sha256 `31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098` | release `1-alpha-20250213-1` |
+| the AppImage runtime, `runtime-x86_64` | fetched by appimagetool during the build unless `LDAI_RUNTIME_FILE` names a file; AppImage/type2-runtime `continuous` is of 2026-10-19 | release `20251108`, sha256 `2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d` |
+
+  - The bundler downloads the first five only when they are missing from its tools folder (`~/.cache/tauri` by default), so files put there first are used as they are.
+  - It then overwrites 3 bytes of the linuxdeploy file on every run, so the checksum is read before the build and not after it.
+  - **Differences from rc1:** by the dates, the plugin and the runtime would differ. rc1's own downloads were not recorded, so this is not proven. The task answers Michael's question.
+- **The 6.verify gate (4).** The runner's gates end its loop, so "the reviews don't start until I say so" needs no machinery: `ralph run` is not started again after `6.verifyh` until Michael has seen the list and says so.
+- **The image drop (5) is read, not reproduced:** `tauri-runtime-wry` 2.11.4 answers `true` to every native drop, and wry 0.55.1 on macOS then does not pass the drop on to the page.
+- **The 6.3 gate (7), confirmed.** Both 6.3 and 6.3h name `build-manifest`; `measure.yml` uploads `producer-manifest` and downloads the installers of the run in `ci-inputs/measure.json` (51912231454, rc1 at `7158f29`).
+- **Reversal.** `git revert` of this entry's commit.
+
+## #084-the-6.2r-task-list-approved (2026-12-27, principal; Michael's decisions; Fable brief under PRINCIPAL.md "Model and escalation" (REPLAN 6.2r); planning commit on `task/6.2r`)
+
+- **Rows.** 6.2.1 to 6.2.10, in one chain; 6.3 depends on all ten. EXPECTED_COUNT 460 → 470. Corrected before they start: 6.3, 6.3v, 6.4, 6.verify and 6.5, with their generated rows. `handoff/100` to `handoff/103` (#079 to #083) are cherry-picked into this task's branch.
+- **Michael's answers, verbatim** (the principal session, 2026-12-27):
+
+> Yes to both, with the additions below. They don't need another Fable check.
+>
+> 1. REPLACE TEXT: "undo or remove the ones you added" is approved. A saved variant has the same problem in two other messages, so fix them in 6.2.3 too:
+> - bothKeptNotice: "To use the file instead, undo or remove yours, then open the essay again."
+> - additionsNotice: "To leave without them, undo or remove them first."
+> Test both routes with a saved rewrite variant taken back by Undo, as well as with a removed question.
+>
+> 2. TASK LIST: approved, all ten tasks and the corrected waiting tasks. I also accept the older AppImage runtime and plugin, the extra Reload case in 6.2.4, and my Mac drop test at 6.2.10.
+>
+> 3. WINDOWS PROOF: prepare it as soon as 6.2.1 passes, not at 6.2.10. Show me the workflow, then I push it. The runner can continue meanwhile. If the proof fails, stop the runner after its current task and tell me.
+>
+> 4. REAL DROPS BEFORE RC2: add these to the task rows.
+> - Linux, at 6.2.10: give me the Intel/AMD AppImage you build there. I'll drop a real image and a PDF on it on the Omarchy machine.
+> - Windows, after 6.3h and before I accept 6.3v: give me the .msi from the release-candidate run that the 6.3h push starts, with its checksum. I'll do the same on my son's machine. Tell me how to remove an older Essay Down first, because the version number is the same as rc1's.
+> - If a drop fails, stop and tell me before planning a fix.
+> - If a machine isn't available, record that system as untested and ask me before going on.
+>
+> Record this in DECISIONS, finish 6.2r and rotate. The new session starts the runner.
+
+- **The Replace text of #083 answer 2** changes in one phrase: "undo or remove the ones you added". Read in the code: no control deletes a variant from a sentence that is still in the essay.
+- **6.2.10 is a stop before 6.3** (`interactive-principal`, the precedent of 6.17). It holds the Mac drop test, the full Intel/AMD AppImage and the Linux drop test, and it cannot be finished without the Windows proof. So the runner cannot reach `HUMAN_GATE 6.3h` before them, and the runner itself is not changed. "Untested" is allowed for Linux there and for Windows at 6.3v, never for the Windows proof or the Mac drop test (#083).
+- **The name check (6.2.9) is a test in the suite,** which runs before every integration and so before every push by a gate. `gate.mjs` finds a missing name only after the run.
+- **5.verify** names the same wrong artifacts. It is excepted by id and on the backlog until Phase 5 is planned.
+- **Evidence paths.** A gate saves under its own id (`state.mjs`, `ciDir`), so the waiting rows now name `/logs/ci/6.3h/`, `/logs/ci/6.3bh/` and `/logs/ci/6.verifyh/`.
+- **6.2.4 has a second sequence,** read and not reproduced: with a good companion file and the banner up, a question added before Reload is dropped by the next switch.
+- **Cost.** After 6.2.8 every push to a `ci/**` ref builds the installers twice and needs more Macs.
+- **AppImage files, measured** (`.evidence/principal/6.2r/`, ignored by git). All six are saved there in both versions, with checksums. rc1 was built with today's runtime: its own copy differs from it in the 16 digest bytes only. The plugin's `continuous` file is older than rc1, so rc1 had that one too. The pinned runtime and plugin are older than rc1's; the other four files are the same bytes. With the pinned files and no network in the packaging step, an Intel/AMD AppImage of 44e9a6f was built on this Mac, both tools byte-identical; it launched through FUSE and exported a PDF. That is a trial, not the build Michael asked for before the push.
+- **Ubuntu 26.04, measured.** rc1's .deb installs, launches and exports a PDF in an Intel/AMD 26.04.1 container.
+- **Fable:** go with changes, 80%. All changes are taken; its Rust test of the window setting uses the app's own `crate::context()`. Michael's additions came after it and by their word needed no second check.
+- **The runner's cached list.** As in #074: `ralph/ralph.sh sync-state --ref task/6.2r` runs after this commit and before `run`; otherwise the runner would go from 6.2r to 6.3 on its old text. After 6.2r is integrated the next task must be 6.2.1.
+- **Reversal.** Before integration: `git -C .wt/6.2r revert` of this commit and of b90329a, then `ralph/ralph.sh sync-state`; 6.2r stays `principal-pending`. After integration and before 6.2.1 starts: `git revert` the integrated commit, then `ralph/ralph.sh sync-state`. After that: a new planning commit.
