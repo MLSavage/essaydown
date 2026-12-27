@@ -1,0 +1,105 @@
+# Temporary proof of task 6.2.1 on GitHub Windows (DECISIONS #082, #084). Two machines run the same
+# test file: one with the export code from before the fix, one with the fix. Never joins phase/6;
+# delete the branch afterwards.
+#
+# Both jobs are green when the proof holds. "old code" is green only if the first test compiled, ran
+# and failed because the folder was still there. A build error there is red, not a proof.
+name: Proof of the Windows closing fix
+
+on:
+  push:
+    branches:
+      - 'probe/windows-closing-proof'
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: ${{ matrix.half }} code
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [old, new]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      HALF: ${{ matrix.half }}
+      # The last commit before 6.2.1 that holds app code (6.2m).
+      BEFORE_THE_FIX: 44e9a6fe63f03714ecebdb4571e3d1621c94756e
+      SOURCE: apps/desktop/src-tauri/src/export_process.rs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Put back the export code from before the fix
+        if: matrix.half == 'old'
+        shell: bash
+        run: |
+          git show "${BEFORE_THE_FIX}:${SOURCE}" > "${SOURCE}"
+          # The fix's own constant must be gone, or this half would test the new code.
+          if grep -q CLOSING_ON_WINDOWS "${SOURCE}"; then exit 1; fi
+
+      - name: Record which code this half tests
+        shell: bash
+        run: |
+          mkdir -p records
+          { echo "half: ${HALF}"; git rev-parse HEAD; git status --short; git diff --stat; } | tee records/code.txt
+          if [ "${HALF}" = new ]; then grep -q CLOSING_ON_WINDOWS "${SOURCE}"; fi
+
+      # From here to "Build the tests": what ci.yml's `test` job needs for `cargo test`, in its order.
+      - name: Load pinned tool versions (docker/versions.env)
+        shell: bash
+        run: grep -E '^[A-Z_]+=' docker/versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pnpm ${{ env.PNPM_VERSION }}
+        shell: bash
+        run: npm install -g "pnpm@${PNPM_VERSION}"
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust toolchain ${{ env.RUST_TOOLCHAIN }}
+        shell: bash
+        run: |
+          rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal --no-self-update
+          rustup default "${RUST_TOOLCHAIN}"
+
+      - name: Fetch and verify the real sidecar archives
+        shell: bash
+        run: pnpm fetch-sidecars
+
+      - name: Assemble the 6 distributables
+        shell: bash
+        run: pnpm assemble-sidecars
+
+      - name: Build the tests
+        shell: bash
+        run: cargo test -p desktop --lib --no-run 2>&1 | tee records/build.txt
+
+      - name: Run the two tests five times each and compare with what this half must show
+        shell: bash
+        run: bash scripts/proof-windows-closing.sh "${HALF}" records
+
+      # The fix's own unit tests have a Windows part that no Linux run compiles.
+      - name: Run the other tests of the fixed file (new code only)
+        if: ${{ !cancelled() && matrix.half == 'new' }}
+        shell: bash
+        run: |
+          cargo test -p desktop --lib -- export_process:: 2>&1 | tee records/unit-tests.txt
+          grep -E 'test result: ok\. [1-9][0-9]* passed' records/unit-tests.txt
+
+      - name: Upload the records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: closing-proof-${{ matrix.half }}
+          path: records
+          retention-days: 30
